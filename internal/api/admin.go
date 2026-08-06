@@ -118,14 +118,14 @@ func (s *Server) handleListSubscriptions(w http.ResponseWriter, r *http.Request)
 	for _, sub := range subs {
 		nodes, _ := s.svc.Store().ListNodesBySubscription(sub.ID)
 		out = append(out, map[string]any{
-			"id":               sub.ID,
-			"name":             sub.Name,
-			"url":              sub.URL,
-			"format":           sub.Format,
-			"enabled":          sub.Enabled,
+			"id":                sub.ID,
+			"name":              sub.Name,
+			"url":               sub.URL,
+			"format":            sub.Format,
+			"enabled":           sub.Enabled,
 			"autoUpdateMinutes": sub.AutoUpdateMinute,
-			"lastUpdateAt":     sub.LastUpdateAt,
-			"nodeCount":        len(nodes),
+			"lastUpdateAt":      sub.LastUpdateAt,
+			"nodeCount":         len(nodes),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -260,22 +260,22 @@ func (s *Server) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]any, 0, len(nodes))
 	for _, n := range nodes {
 		out = append(out, map[string]any{
-			"id":             n.ID,
-			"name":           n.Name,
-			"server":         n.Server,
-			"port":           n.Port,
-			"protocol":       n.Protocol,
-			"weight":         n.Weight,
-			"enabled":        n.Enabled,
-			"maintain":       n.Maintain,
-			"status":         string(n.Status),
-			"latencyMs":      n.LatencyMS,
-			"exitIp":         n.ExitIP,
-			"failCount":      n.FailCount,
-			"source":         string(n.Source),
-			"remark":         n.Remark,
+			"id":              n.ID,
+			"name":            n.Name,
+			"server":          n.Server,
+			"port":            n.Port,
+			"protocol":        n.Protocol,
+			"weight":          n.Weight,
+			"enabled":         n.Enabled,
+			"maintain":        n.Maintain,
+			"status":          string(n.Status),
+			"latencyMs":       n.LatencyMS,
+			"exitIp":          n.ExitIP,
+			"failCount":       n.FailCount,
+			"source":          string(n.Source),
+			"remark":          n.Remark,
 			"connectionCount": conns[n.ID],
-			"lastCheckAt":    n.LastCheckAt,
+			"lastCheckAt":     n.LastCheckAt,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -283,13 +283,13 @@ func (s *Server) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name     string            `json:"name"`
-		Server   string            `json:"server"`
-		Port     int               `json:"port"`
-		Protocol string            `json:"protocol"`
-		Params   map[string]any    `json:"params"`
-		Weight   float64           `json:"weight"`
-		Remark   string            `json:"remark"`
+		Name     string         `json:"name"`
+		Server   string         `json:"server"`
+		Port     int            `json:"port"`
+		Protocol string         `json:"protocol"`
+		Params   map[string]any `json:"params"`
+		Weight   float64        `json:"weight"`
+		Remark   string         `json:"remark"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Server == "" || req.Port <= 0 {
 		writeErr(w, http.StatusBadRequest, "参数非法")
@@ -442,17 +442,17 @@ func (s *Server) handleConnections(w http.ResponseWriter, r *http.Request) {
 		}
 		s.connPrev[c.ID] = connPoint{t: now, up: c.Upload, down: c.Download}
 		out = append(out, map[string]any{
-			"id":         c.ID,
-			"sourceIP":   c.SourceIP,
-			"destHost":   c.DestHost,
-			"destPort":   c.DestPort,
-			"node":       nodeName,
-			"duration":   formatDuration(now.Sub(c.Start)),
-			"upload":     c.Upload,
-			"download":   c.Download,
-			"upRate":     upRate,
-			"downRate":   downRate,
-			"rule":       c.Rule,
+			"id":          c.ID,
+			"sourceIP":    c.SourceIP,
+			"destHost":    c.DestHost,
+			"destPort":    c.DestPort,
+			"node":        nodeName,
+			"duration":    formatDuration(now.Sub(c.Start)),
+			"upload":      c.Upload,
+			"download":    c.Download,
+			"upRate":      upRate,
+			"downRate":    downRate,
+			"rule":        c.Rule,
 			"rulePayload": c.RulePayload,
 		})
 	}

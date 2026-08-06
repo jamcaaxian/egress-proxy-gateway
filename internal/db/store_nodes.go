@@ -75,7 +75,7 @@ func (s *Store) ListNodes(status string) ([]*Node, error) {
 	if status != "" {
 		rows, err = s.db.Query(`SELECT `+nodeCols+` FROM nodes WHERE status = ? ORDER BY id`, status)
 	} else {
-		rows, err = s.db.Query(`SELECT `+nodeCols+` FROM nodes ORDER BY id`)
+		rows, err = s.db.Query(`SELECT ` + nodeCols + ` FROM nodes ORDER BY id`)
 	}
 	if err != nil {
 		return nil, err
@@ -94,7 +94,7 @@ func (s *Store) ListNodes(status string) ([]*Node, error) {
 
 // ListEnabledNodes 返回启用且非维护模式的节点
 func (s *Store) ListEnabledNodes() ([]*Node, error) {
-	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM nodes WHERE enabled = 1 AND maintain = 0 ORDER BY id`)
+	rows, err := s.db.Query(`SELECT ` + nodeCols + ` FROM nodes WHERE enabled = 1 AND maintain = 0 ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}

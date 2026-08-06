@@ -25,7 +25,7 @@ func (s *Server) handleSiteConfig(w http.ResponseWriter, r *http.Request) {
 // handleExitIPs 已知节点出口 IP 集合 + 网关自身 IP（FR-EMP-01 检测比对）
 func (s *Server) handleExitIPs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"gatewayIP":    s.svc.GatewayIP(),
+		"gatewayIP":   s.svc.GatewayIP(),
 		"nodeExitIPs": s.nodeExitIPs(),
 	})
 }
@@ -63,11 +63,11 @@ func (s *Server) handleEmployeeNodes(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	type nodeView struct {
-		ID       int64  `json:"id"`
-		Name     string `json:"name"`
-		Status   string `json:"status"`
-		LatencyMS int   `json:"latencyMs"`
-		Current  bool   `json:"current"`
+		ID        int64  `json:"id"`
+		Name      string `json:"name"`
+		Status    string `json:"status"`
+		LatencyMS int    `json:"latencyMs"`
+		Current   bool   `json:"current"`
 	}
 	out := make([]nodeView, 0, len(nodes))
 	for _, n := range nodes {

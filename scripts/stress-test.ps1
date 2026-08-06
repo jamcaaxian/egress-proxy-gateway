@@ -1,13 +1,13 @@
 ﻿# 内网代理聚合网关 · 并发压测脚本（高效版：HttpClient 异步并发）
 # 用法：
-#   .\stress-test.ps1                      # 默认：250 并发 × 1 分钟快速验证
-#   .\stress-test.ps1 -DurationMinutes 60  # 60 分钟
-#   .\stress-test.ps1 -DurationHours 24    # 24h 稳定性（S5 正式验收）
+# .\stress-test.ps1 # 默认：250 并发 × 1 分钟快速验证
+# .\stress-test.ps1 -DurationMinutes 60 # 60 分钟
+# .\stress-test.ps1 -DurationHours 24 # 24h 稳定性（S5 正式验收）
 #
 # 说明：
-#   - 通过网关代理发起并发请求，验证 S5（250并发24h稳定）与 S6（RTT增量<20ms）。
-#   - 本机单源 IP 无法真实模拟 50 个源 IP；以 250 并发请求近似，多源 IP 验证需多台机器同时执行。
-#   - 使用 .NET HttpClient（不走 curl 子进程），避免进程风暴。
+# - 通过网关代理发起并发请求，验证 S5（250并发24h稳定）与 S6（RTT增量<20ms）。
+# - 本机单源 IP 无法真实模拟 50 个源 IP；以 250 并发请求近似，多源 IP 验证需多台机器同时执行。
+# - 使用 .NET HttpClient（不走 curl 子进程），避免进程风暴。
 
 param(
     [int]$Concurrency = 250,

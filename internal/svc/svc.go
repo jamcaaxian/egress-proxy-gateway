@@ -20,9 +20,9 @@ type App struct {
 
 // handler 实现 svc.Handler
 type handler struct {
-	app   *App
-	stop  chan struct{}
-	done  chan error
+	app  *App
+	stop chan struct{}
+	done chan error
 }
 
 func (h *handler) Execute(args []string, r <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {

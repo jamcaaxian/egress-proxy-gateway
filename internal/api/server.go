@@ -29,9 +29,9 @@ type Server struct {
 
 // connPoint 连接速率采样点
 type connPoint struct {
-	t      time.Time
-	up     int64
-	down   int64
+	t    time.Time
+	up   int64
+	down int64
 }
 
 // NewServer 创建 API 服务

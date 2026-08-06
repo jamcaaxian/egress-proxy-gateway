@@ -1,161 +1,174 @@
-import { useCallback, useEffect, useState } from "react"
-import { Plus, Trash2, Power } from "lucide-react"
-import { api, errMsg } from "@/api/client"
-import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
-import { Badge } from "@/components/ui/badge"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { useCallback, useEffect, useState } from "react";
+import { Plus, Trash2, Power } from "lucide-react";
+import { api, errMsg } from "@/api/client";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Badge } from "@/components/ui/badge";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
-  Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle,
-} from "@/components/ui/dialog"
-import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
-  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-} from "@/components/ui/alert-dialog"
-import { useToast } from "@/components/ui/use-toast"
+    AlertDialog,
+    AlertDialogAction,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle
+} from "@/components/ui/alert-dialog";
+import { useToast } from "@/components/ui/use-toast";
 
 interface AdminRow {
-  id: number
-  username: string
-  role: string
-  enabled: boolean
+    id: number;
+    username: string;
+    role: string;
+    enabled: boolean;
 }
 
 export default function AdminsPage() {
-  const [admins, setAdmins] = useState<AdminRow[]>([])
-  const [dialog, setDialog] = useState(false)
-  const [username, setUsername] = useState("")
-  const [password, setPassword] = useState("")
-  const [delId, setDelId] = useState<number | null>(null)
-  const { toast } = useToast()
+    const [admins, setAdmins] = useState<AdminRow[]>([]);
+    const [dialog, setDialog] = useState(false);
+    const [username, setUsername] = useState("");
+    const [password, setPassword] = useState("");
+    const [delId, setDelId] = useState<number | null>(null);
+    const { toast } = useToast();
 
-  const load = useCallback(async () => {
-    try {
-      setAdmins((await api.get("/api/admin/admins")).data)
-    } catch (e) {
-      toast({ variant: "destructive", title: "加载失败", description: errMsg(e) })
-    }
-  }, [toast])
+    const load = useCallback(async () => {
+        try {
+            setAdmins((await api.get("/api/admin/admins")).data);
+        } catch (e) {
+            toast({ variant: "destructive", title: "加载失败", description: errMsg(e) });
+        }
+    }, [toast]);
 
-  useEffect(() => {
-    void load()
-  }, [load])
+    useEffect(() => {
+        void load();
+    }, [load]);
 
-  const create = async () => {
-    try {
-      await api.post("/api/admin/admins", { username, password })
-      toast({ title: "管理员已创建" })
-      setDialog(false)
-      setUsername("")
-      setPassword("")
-      void load()
-    } catch (e) {
-      toast({ variant: "destructive", title: "创建失败", description: errMsg(e) })
-    }
-  }
+    const create = async () => {
+        try {
+            await api.post("/api/admin/admins", { username, password });
+            toast({ title: "管理员已创建" });
+            setDialog(false);
+            setUsername("");
+            setPassword("");
+            void load();
+        } catch (e) {
+            toast({ variant: "destructive", title: "创建失败", description: errMsg(e) });
+        }
+    };
 
-  const toggle = async (a: AdminRow) => {
-    try {
-      await api.put(`/api/admin/admins/${a.id}`, { enabled: !a.enabled })
-      void load()
-    } catch (e) {
-      toast({ variant: "destructive", title: "操作失败", description: errMsg(e) })
-    }
-  }
+    const toggle = async (a: AdminRow) => {
+        try {
+            await api.put(`/api/admin/admins/${a.id}`, { enabled: !a.enabled });
+            void load();
+        } catch (e) {
+            toast({ variant: "destructive", title: "操作失败", description: errMsg(e) });
+        }
+    };
 
-  const remove = async () => {
-    if (delId == null) return
-    try {
-      await api.delete(`/api/admin/admins/${delId}`)
-      toast({ title: "已删除" })
-      setDelId(null)
-      void load()
-    } catch (e) {
-      toast({ variant: "destructive", title: "删除失败", description: errMsg(e) })
-    }
-  }
+    const remove = async () => {
+        if (delId == null) return;
+        try {
+            await api.delete(`/api/admin/admins/${delId}`);
+            toast({ title: "已删除" });
+            setDelId(null);
+            void load();
+        } catch (e) {
+            toast({ variant: "destructive", title: "删除失败", description: errMsg(e) });
+        }
+    };
 
-  return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <h2 className="text-xl font-semibold tracking-tight">账号管理</h2>
-        <Button onClick={() => setDialog(true)}>
-          <Plus className="h-4 w-4" /> 新增管理员
-        </Button>
-      </div>
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">管理员列表（至少保留一个启用账号）</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>用户名</TableHead>
-                <TableHead>角色</TableHead>
-                <TableHead>状态</TableHead>
-                <TableHead className="text-right">操作</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {admins.map((a) => (
-                <TableRow key={a.id}>
-                  <TableCell className="font-medium">{a.username}</TableCell>
-                  <TableCell>{a.role}</TableCell>
-                  <TableCell>
-                    <Badge variant={a.enabled ? "success" : "secondary"}>{a.enabled ? "启用" : "停用"}</Badge>
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <Button size="sm" variant="ghost" onClick={() => void toggle(a)}>
-                      <Power className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button size="sm" variant="ghost" className="text-red-500" onClick={() => setDelId(a.id)}>
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
-
-      <Dialog open={dialog} onOpenChange={setDialog}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>新增管理员</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-3">
-            <div className="space-y-1">
-              <Label>用户名</Label>
-              <Input value={username} onChange={(e) => setUsername(e.target.value)} />
+    return (
+        <div className="space-y-4">
+            <div className="flex items-center justify-between">
+                <h2 className="text-xl font-semibold tracking-tight">账号管理</h2>
+                <Button onClick={() => setDialog(true)}>
+                    <Plus className="h-4 w-4" /> 新增管理员
+                </Button>
             </div>
-            <div className="space-y-1">
-              <Label>密码（至少 6 位）</Label>
-              <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setDialog(false)}>取消</Button>
-            <Button onClick={create}>创建</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+            <Card>
+                <CardHeader>
+                    <CardTitle className="text-base">管理员列表（至少保留一个启用账号）</CardTitle>
+                </CardHeader>
+                <CardContent>
+                    <Table>
+                        <TableHeader>
+                            <TableRow>
+                                <TableHead>用户名</TableHead>
+                                <TableHead>角色</TableHead>
+                                <TableHead>状态</TableHead>
+                                <TableHead className="text-right">操作</TableHead>
+                            </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                            {admins.map(a => (
+                                <TableRow key={a.id}>
+                                    <TableCell className="font-medium">{a.username}</TableCell>
+                                    <TableCell>{a.role}</TableCell>
+                                    <TableCell>
+                                        <Badge variant={a.enabled ? "success" : "secondary"}>
+                                            {a.enabled ? "启用" : "停用"}
+                                        </Badge>
+                                    </TableCell>
+                                    <TableCell className="text-right">
+                                        <Button size="sm" variant="ghost" onClick={() => void toggle(a)}>
+                                            <Power className="h-3.5 w-3.5" />
+                                        </Button>
+                                        <Button
+                                            size="sm"
+                                            variant="ghost"
+                                            className="text-red-500"
+                                            onClick={() => setDelId(a.id)}
+                                        >
+                                            <Trash2 className="h-3.5 w-3.5" />
+                                        </Button>
+                                    </TableCell>
+                                </TableRow>
+                            ))}
+                        </TableBody>
+                    </Table>
+                </CardContent>
+            </Card>
 
-      <AlertDialog open={delId !== null} onOpenChange={(o) => !o && setDelId(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>删除管理员</AlertDialogTitle>
-            <AlertDialogDescription>不可恢复。若为唯一启用账号将被拒绝。</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction onClick={remove}>删除</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </div>
-  )
+            <Dialog open={dialog} onOpenChange={setDialog}>
+                <DialogContent>
+                    <DialogHeader>
+                        <DialogTitle>新增管理员</DialogTitle>
+                    </DialogHeader>
+                    <div className="space-y-3">
+                        <div className="space-y-1">
+                            <Label>用户名</Label>
+                            <Input value={username} onChange={e => setUsername(e.target.value)} />
+                        </div>
+                        <div className="space-y-1">
+                            <Label>密码（至少 6 位）</Label>
+                            <Input type="password" value={password} onChange={e => setPassword(e.target.value)} />
+                        </div>
+                    </div>
+                    <DialogFooter>
+                        <Button variant="outline" onClick={() => setDialog(false)}>
+                            取消
+                        </Button>
+                        <Button onClick={create}>创建</Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            <AlertDialog open={delId !== null} onOpenChange={o => !o && setDelId(null)}>
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>删除管理员</AlertDialogTitle>
+                        <AlertDialogDescription>不可恢复。若为唯一启用账号将被拒绝。</AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel>取消</AlertDialogCancel>
+                        <AlertDialogAction onClick={remove}>删除</AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
+        </div>
+    );
 }

@@ -11,9 +11,9 @@ import (
 type NodeStatus string
 
 const (
-	NodeOnline   NodeStatus = "online"   // 在线（最近一次探测成功）
-	NodeProbing  NodeStatus = "probing"  // 测试中（刚加入/探测进行中）
-	NodeDown     NodeStatus = "down"     // 失效（连续失败达阈值）
+	NodeOnline  NodeStatus = "online"  // 在线（最近一次探测成功）
+	NodeProbing NodeStatus = "probing" // 测试中（刚加入/探测进行中）
+	NodeDown    NodeStatus = "down"    // 失效（连续失败达阈值）
 )
 
 // NodeSource 节点来源
@@ -72,11 +72,11 @@ type Node struct {
 
 // Session 会话（源 IP → 分配节点）
 type Session struct {
-	ClientIP   string    `json:"clientIp"`
-	NodeID     int64     `json:"nodeId"`
-	AssignedAt time.Time `json:"assignedAt"`
-	LastSeenAt time.Time `json:"lastSeenAt"`
-	SwitchCount int      `json:"switchCount"`
+	ClientIP    string    `json:"clientIp"`
+	NodeID      int64     `json:"nodeId"`
+	AssignedAt  time.Time `json:"assignedAt"`
+	LastSeenAt  time.Time `json:"lastSeenAt"`
+	SwitchCount int       `json:"switchCount"`
 }
 
 // Rule 规则（Clash 风格 rules 文本）

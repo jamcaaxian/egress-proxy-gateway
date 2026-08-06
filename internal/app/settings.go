@@ -13,21 +13,21 @@ import (
 // Settings 系统设置（FR-ADM-08）。默认值来自 config.yaml，
 // 管理端保存后持久化到 settings 表（key=system），覆盖默认值。
 type Settings struct {
-	Alpha                  float64  `json:"alpha"`
-	Beta                   float64  `json:"beta"`
-	Gamma                  float64  `json:"gamma"`
-	SwitchCooldownSeconds  int      `json:"switchCooldownSeconds"`
-	HealthIntervalSeconds  int      `json:"healthIntervalSeconds"`
-	HealthTimeoutSeconds   int      `json:"healthTimeoutSeconds"`
-	FailThreshold          int      `json:"failThreshold"`
-	HealthURL              string   `json:"healthUrl"`   // 健康检查目标（与 mihomo url-test 对齐）
-	ProbeTargets           []string `json:"probeTargets"` // 出口 IP 探测目标（多目标轮换）
-	TestTargets            []string `json:"testTargets"`
-	AutoUpdateMinutes      int      `json:"autoUpdateMinutes"`
-	SessionExpireHours     int      `json:"sessionExpireHours"`
-	LogRetentionDays       int      `json:"logRetentionDays"`
-	Fallback               string   `json:"fallback"`
-	RebalanceEnabled       bool     `json:"rebalanceEnabled"`
+	Alpha                 float64  `json:"alpha"`
+	Beta                  float64  `json:"beta"`
+	Gamma                 float64  `json:"gamma"`
+	SwitchCooldownSeconds int      `json:"switchCooldownSeconds"`
+	HealthIntervalSeconds int      `json:"healthIntervalSeconds"`
+	HealthTimeoutSeconds  int      `json:"healthTimeoutSeconds"`
+	FailThreshold         int      `json:"failThreshold"`
+	HealthURL             string   `json:"healthUrl"`    // 健康检查目标（与 mihomo url-test 对齐）
+	ProbeTargets          []string `json:"probeTargets"` // 出口 IP 探测目标（多目标轮换）
+	TestTargets           []string `json:"testTargets"`
+	AutoUpdateMinutes     int      `json:"autoUpdateMinutes"`
+	SessionExpireHours    int      `json:"sessionExpireHours"`
+	LogRetentionDays      int      `json:"logRetentionDays"`
+	Fallback              string   `json:"fallback"`
+	RebalanceEnabled      bool     `json:"rebalanceEnabled"`
 }
 
 const settingsKey = "system"

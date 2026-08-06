@@ -25,15 +25,15 @@ type SessionRule struct {
 
 // Builder 规则链构建器
 type Builder struct {
-	MixedPort      int    // 代理监听端口
-	LogLevel       string // info / debug / warning
-	AllowLan       bool
-	Nodes          []*db.Node // 启用的节点（生成 proxies）
-	AdminRuleText  string     // 管理员规则文本（rules 表中的 content）
-	SessionRules   []SessionRule
-	Fallback       string // 兜底目标：GLOBAL 或 DIRECT
-	GatewayIP      string // 网关自身 IP（加入直连白名单）
-	ExtraDirect    []string // 额外直连规则（如自定义内网段）
+	MixedPort     int    // 代理监听端口
+	LogLevel      string // info / debug / warning
+	AllowLan      bool
+	Nodes         []*db.Node // 启用的节点（生成 proxies）
+	AdminRuleText string     // 管理员规则文本（rules 表中的 content）
+	SessionRules  []SessionRule
+	Fallback      string   // 兜底目标：GLOBAL 或 DIRECT
+	GatewayIP     string   // 网关自身 IP（加入直连白名单）
+	ExtraDirect   []string // 额外直连规则（如自定义内网段）
 }
 
 // Build 生成完整 Clash YAML 配置字节
@@ -50,7 +50,7 @@ func (b *Builder) Build() ([]byte, error) {
 	cfg["ipv6"] = false
 	// 关闭 DNS 增强，避免 fake-ip 引入额外复杂度；直连解析由系统完成
 	cfg["dns"] = map[string]any{
-		"enable":       false,
+		"enable":        false,
 		"enhanced-mode": "fake-ip",
 		"fake-ip-range": "198.18.0.1/16",
 	}

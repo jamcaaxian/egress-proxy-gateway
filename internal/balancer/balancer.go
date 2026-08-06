@@ -60,9 +60,9 @@ func Score(n *db.Node, connCount map[int64]int, pool []*db.Node, opts Options) f
 
 // Assigner 分配器：评分选优 + 手动切换避让 + 切换冷却
 type Assigner struct {
-	opts     Options
-	cooldown time.Duration
-	mu       sync.Mutex
+	opts       Options
+	cooldown   time.Duration
+	mu         sync.Mutex
 	lastSwitch map[string]time.Time
 }
 

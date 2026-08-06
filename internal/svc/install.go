@@ -34,10 +34,10 @@ func installService(name string) error {
 		name,
 		exe,
 		mgr.Config{
-			DisplayName: "内网代理聚合网关",
-			Description: "内网代理聚合网关：节点负载均衡与智能路由，员工代理统一入口。",
-			StartType:   mgr.StartAutomatic,
-			BinaryPathName: fmt.Sprintf(`"%s" -config "%s"`, exe, filepath.Join(workDir, "config.yaml")),
+			DisplayName:      "内网代理聚合网关",
+			Description:      "内网代理聚合网关：节点负载均衡与智能路由，员工代理统一入口。",
+			StartType:        mgr.StartAutomatic,
+			BinaryPathName:   fmt.Sprintf(`"%s" -config "%s"`, exe, filepath.Join(workDir, "config.yaml")),
 			ServiceStartName: "",
 		},
 	)

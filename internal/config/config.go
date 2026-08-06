@@ -31,9 +31,9 @@ type ServerConfig struct {
 }
 
 type ProxyConfig struct {
-	Port              int    `yaml:"port"`
-	ControllerAddr    string `yaml:"controller_addr"`
-	ControllerSecret  string `yaml:"controller_secret"`
+	Port             int    `yaml:"port"`
+	ControllerAddr   string `yaml:"controller_addr"`
+	ControllerSecret string `yaml:"controller_secret"`
 }
 
 type AdminConfig struct {
@@ -42,10 +42,10 @@ type AdminConfig struct {
 }
 
 type BalancerConfig struct {
-	Alpha                  float64 `yaml:"alpha"`
-	Beta                   float64 `yaml:"beta"`
-	Gamma                  float64 `yaml:"gamma"`
-	SwitchCooldownSeconds  int     `yaml:"switch_cooldown_seconds"`
+	Alpha                 float64 `yaml:"alpha"`
+	Beta                  float64 `yaml:"beta"`
+	Gamma                 float64 `yaml:"gamma"`
+	SwitchCooldownSeconds int     `yaml:"switch_cooldown_seconds"`
 }
 
 type HealthConfig struct {
@@ -74,8 +74,8 @@ type LogConfig struct {
 func Default() *Config {
 	return &Config{
 		Server: ServerConfig{
-			Listen:  "0.0.0.0",
-			WebPort: 80,
+			Listen:   "0.0.0.0",
+			WebPort:  80,
 			CertFile: "data/cert.pem",
 			KeyFile:  "data/key.pem",
 		},
