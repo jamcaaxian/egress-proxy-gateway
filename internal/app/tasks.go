@@ -190,11 +190,45 @@ func (s *Service) cleanupOnce(ctx context.Context) {
 
 // ============ 订阅解析辅助 ============
 
-// fetchURL 下载订阅内容
+// fetchURL 下载订阅内容。
+// 部分机场订阅按 User-Agent 区分返回格式且对异常 UA 返回 Cloudflare 拦截页，
+// 因此依次尝试多组 UA，直到拿到非 HTML 内容。
 func fetchURL(url string) ([]byte, error) {
+	uas := []string{
+		"clash-verge/v2.0.2",
+		"mihomo/1.19.9",
+		"v2rayN/6.0.0",
+		"gateway-subscription/1.0",
+	}
+	var lastErr error
+	for _, ua := range uas {
+		body, err := fetchURLWithUA(url, ua)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		// Cloudflare 拦截页特征：HTML 且非订阅内容
+		if looksLikeHTML(body) {
+			lastErr = fmt.Errorf("订阅返回拦截页（UA %s）", ua)
+			continue
+		}
+		return body, nil
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("订阅拉取失败")
+}
+
+// fetchURLWithUA 以指定 UA 拉取一次
+func fetchURLWithUA(rawURL string, ua string) ([]byte, error) {
 	client := &http.Client{Timeout: 30 * time.Second}
-	req, _ := http.NewRequest(http.MethodGet, url, nil)
-	req.Header.Set("User-Agent", "gateway-subscription/1.0")
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Accept", "application/x-yaml, text/plain, */*")
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -204,6 +238,12 @@ func fetchURL(url string) ([]byte, error) {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 10<<20))
+}
+
+// looksLikeHTML 粗判响应是否为 HTML 拦截页
+func looksLikeHTML(body []byte) bool {
+	s := strings.ToLower(strings.TrimSpace(string(body[:min(len(body), 512)])))
+	return strings.HasPrefix(s, "<!doctype html") || strings.HasPrefix(s, "<html")
 }
 
 // parseClashProxies 解析订阅内容为 Clash proxy 条目列表。

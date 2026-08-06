@@ -221,11 +221,9 @@ func (k *Kernel) ProbeNode(ctx context.Context, nodeName, probeURL string, timeo
 	if resp.StatusCode >= 400 {
 		return latencyMS, "", fmt.Errorf("探测目标返回状态 %d", resp.StatusCode)
 	}
-	ip := parseExitIP(body)
-	if ip == "" {
-		return latencyMS, "", fmt.Errorf("无法从探测响应解析出口 IP")
-	}
-	return latencyMS, ip, nil
+	// 出口 IP 尽力解析：探测目标若为 204/纯连通性目标（如 gstatic generate_204）
+	// 响应体不含 IP，此时不视为错误，仅返回空串（连通性判定只看状态码）。
+	return latencyMS, parseExitIP(body), nil
 }
 
 // Snapshot 读取进程内连接与流量快照

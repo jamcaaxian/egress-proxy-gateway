@@ -151,6 +151,12 @@ func (s *Service) Stop() {
 		s.cancel()
 	}
 	s.wg.Wait()
+	// 停止未触发的定时重建；若重建已在执行，等其完成后再关库
+	s.rebuildMu.Lock()
+	if s.rebuildDeb != nil {
+		s.rebuildDeb.Stop()
+	}
+	s.rebuildMu.Unlock()
 	s.kernel.Stop()
 	_ = s.store.Close()
 }
