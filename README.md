@@ -320,6 +320,8 @@ intranet-proxy-gateway/
 
 本项目采用 [**GNU General Public License v3.0**](LICENSE)。
 
+Copyright © 2026 Jamcaa Xian
+
 > ⚠️ **许可证合规说明**：本项目以 Go 库形式**内嵌 [mihomo（Clash Meta）](https://github.com/MetaCubeX/mihomo)**（GPL-3.0），因此本项目整体按 GPL-3.0 发布；任何再分发 / 修改必须遵守 GPL-3.0 条款。
 
 ---
