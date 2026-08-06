@@ -9,7 +9,7 @@
 
 **方式一：从 GitHub Releases 下载（推荐，无需构建环境）**
 
-前往 [Releases](https://github.com/jamcaaxian/intranet-proxy-gateway/releases) 下载最新版 `gateway.exe` 与 `config.yaml.example`。
+前往 [Releases](https://github.com/jamcaaxian/egress-proxy-gateway/releases) 下载最新版 `gateway.exe` 与 `config.yaml.example`。
 
 **方式二：从源码构建**
 
@@ -162,7 +162,7 @@ Linux systemd 服务示例：
 ```ini
 # /etc/systemd/system/gateway.service
 [Unit]
-Description=Intranet Proxy Gateway
+Description=Egress Proxy Gateway
 After=network-online.target
 
 [Service]

@@ -13,8 +13,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/jamcaaxian/intranet-proxy-gateway/internal/db"
-	"github.com/jamcaaxian/intranet-proxy-gateway/internal/proxyuri"
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/db"
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/proxyuri"
 )
 
 // ============ 健康检查与出口 IP 探测（FR-CORE-02） ============

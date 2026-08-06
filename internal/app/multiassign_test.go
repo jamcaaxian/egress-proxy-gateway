@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/jamcaaxian/intranet-proxy-gateway/internal/db"
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/db"
 )
 
 // TestEnsureEmployeeMulti 多源 IP 分配：50 个员工在 5 个节点上均衡分布 + 粘性

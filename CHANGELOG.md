@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### 变更
+
+- 仓库与 Go module 更名为 `egress-proxy-gateway`，明确定位为**出口代理网关**（原 `intranet-proxy-gateway`，旧地址自动 301 跳转）
+- 文档术语统一：「VPN 节点」修正为「代理节点」（节点为 VMess/VLESS/Trojan/SS 等代理协议，非传统 IP 层 VPN）
+
 ### 待办
 
 - 24 小时长跑稳定性验证（`scripts/stress-test.ps1 -DurationHours 24`）
@@ -19,7 +24,7 @@
 ### 新增
 
 - 开源化：新增 `LICENSE`（GPL-3.0）、`README.md`、`CHANGELOG.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`
-- 规范化：Go module 路径调整为 `github.com/jamcaaxian/intranet-proxy-gateway`
+- 规范化：Go module 路径调整为 `github.com/jamcaaxian/egress-proxy-gateway`
 - 新增 GitHub Actions 构建工作流（`.github/workflows/build.yml`）
 
 ### 修复
@@ -78,8 +83,8 @@
 - 单二进制 `gateway.exe`（`CGO_ENABLED=0` 构建）
 - `.gitignore` 忽略 `config.yaml`（含订阅凭据 / 密码），仅提交 `config.yaml.example`
 
-[Unreleased]: https://github.com/jamcaaxian/intranet-proxy-gateway/compare/v1.0.0...HEAD
-[1.0.0]: https://github.com/jamcaaxian/intranet-proxy-gateway/releases/tag/v1.0.0
-[0.3.0]: https://github.com/jamcaaxian/intranet-proxy-gateway/releases/tag/v0.3.0
-[0.2.0]: https://github.com/jamcaaxian/intranet-proxy-gateway/releases/tag/v0.2.0
-[0.1.0]: https://github.com/jamcaaxian/intranet-proxy-gateway/releases/tag/v0.1.0
+[Unreleased]: https://github.com/jamcaaxian/egress-proxy-gateway/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/jamcaaxian/egress-proxy-gateway/releases/tag/v1.0.0
+[0.3.0]: https://github.com/jamcaaxian/egress-proxy-gateway/releases/tag/v0.3.0
+[0.2.0]: https://github.com/jamcaaxian/egress-proxy-gateway/releases/tag/v0.2.0
+[0.1.0]: https://github.com/jamcaaxian/egress-proxy-gateway/releases/tag/v0.1.0

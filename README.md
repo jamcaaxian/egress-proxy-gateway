@@ -1,7 +1,9 @@
-# 内网代理聚合网关 (Intranet Proxy Gateway)
+# 内网代理聚合网关 (Egress Proxy Gateway)
 
 > 面向企业内网的 **代理聚合网关**：统一订阅入口、智能节点分配、自动故障转移、全功能 Web 管理面板。
 > 员工只需把系统代理指向网关，即可自动获得最优节点 —— **零客户端、零门槛、统一运维**。
+>
+> **One proxy endpoint for your entire team, backed by a managed, auto-failover upstream node pool.**
 
 [![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
@@ -12,7 +14,7 @@
 
 ## 目录
 
-- [内网代理聚合网关 (Intranet Proxy Gateway)](#内网代理聚合网关-intranet-proxy-gateway)
+- [内网代理聚合网关 (Egress Proxy Gateway)](#内网代理聚合网关-egress-proxy-gateway)
     - [目录](#目录)
     - [背景与定位](#背景与定位)
     - [核心特性](#核心特性)
@@ -273,7 +275,7 @@ powershell -File scripts/stress-test.ps1 -DurationMinutes 1
 ## 目录结构
 
 ```
-intranet-proxy-gateway/
+egress-proxy-gateway/
 ├── cmd/gateway/           # 入口：flags、Windows 服务、自签证书
 ├── internal/
 │   ├── api/               # REST 接口 + 鉴权中间件（员工端 / 管理端）

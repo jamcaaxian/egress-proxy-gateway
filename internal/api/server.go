@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jamcaaxian/intranet-proxy-gateway/internal/app"
-	"github.com/jamcaaxian/intranet-proxy-gateway/internal/db"
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/app"
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/db"
 )
 
 // Server HTTP 服务

@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jamcaaxian/intranet-proxy-gateway/internal/db"
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/db"
 )
 
 func mkNode(id int64, lat int, weight float64) *db.Node {

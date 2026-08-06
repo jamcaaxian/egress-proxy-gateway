@@ -18,10 +18,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jamcaaxian/intranet-proxy-gateway/internal/api"
-	"github.com/jamcaaxian/intranet-proxy-gateway/internal/app"
-	"github.com/jamcaaxian/intranet-proxy-gateway/internal/config"
-	"github.com/jamcaaxian/intranet-proxy-gateway/internal/svc"
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/api"
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/app"
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/config"
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/svc"
 )
 
 func main() {

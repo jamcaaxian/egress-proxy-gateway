@@ -3,7 +3,7 @@ package balancer
 import (
 	"testing"
 
-	"github.com/jamcaaxian/intranet-proxy-gateway/internal/db"
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/db"
 )
 
 // TestPickBestBalances 相同延迟节点，连接数维度应选最空闲节点

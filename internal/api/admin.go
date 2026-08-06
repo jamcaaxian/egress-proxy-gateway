@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jamcaaxian/intranet-proxy-gateway/internal/app"
-	"github.com/jamcaaxian/intranet-proxy-gateway/internal/db"
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/app"
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/db"
 
 	"golang.org/x/crypto/bcrypt"
 )

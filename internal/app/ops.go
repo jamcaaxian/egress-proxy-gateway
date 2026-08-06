@@ -3,9 +3,9 @@ package app
 import (
 	"fmt"
 
-	"github.com/jamcaaxian/intranet-proxy-gateway/internal/balancer"
-	"github.com/jamcaaxian/intranet-proxy-gateway/internal/db"
-	"github.com/jamcaaxian/intranet-proxy-gateway/internal/rules"
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/balancer"
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/db"
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/rules"
 )
 
 // ============ 管理端操作（FR-ADM） ============

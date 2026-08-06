@@ -59,7 +59,7 @@ graph LR
 ### 1.1 目录结构（建议，Agent 可微调）
 
 ```
-intranet-proxy-gateway/
+egress-proxy-gateway/
 ├── docs/
 │   ├── PRD.md
 │   ├── EXECUTION-PLAN.md

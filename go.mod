@@ -1,4 +1,4 @@
-module github.com/jamcaaxian/intranet-proxy-gateway
+module github.com/jamcaaxian/egress-proxy-gateway
 
 go 1.26.3
 
