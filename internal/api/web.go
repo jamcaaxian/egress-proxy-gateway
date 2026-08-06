@@ -1,22 +1,56 @@
 package api
 
 import (
+	"io/fs"
+	"mime"
 	"net/http"
+	"path"
+	"strconv"
+	"strings"
+
+	"gateway/web"
 )
 
-// handleStatic 静态资源入口。M2 之前前端未构建，返回占位页；
-// M2 阶段替换为 embed.FS（见 web_dist.go）。
+// staticFS 前端构建产物（web/dist）
+var staticFS = func() fs.FS {
+	sub, err := fs.Sub(web.Dist, "dist")
+	if err != nil {
+		panic("前端产物缺失，请先构建 web（npm run build）: " + err.Error())
+	}
+	return sub
+}()
+
+// handleStatic 静态资源入口：SPA 单页（React Router 客户端路由）。
+// API 路径优先由 mux 命中；未命中的 /api/* 返回 404。
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/api" || len(r.URL.Path) >= 5 && r.URL.Path[:5] == "/api/" {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
 		writeErr(w, http.StatusNotFound, "接口不存在")
 		return
 	}
-	// SPA 占位页：后续由 web/dist 的 index.html 替换
-	_ = s
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(`<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>内网代理聚合网关</title>
-<meta http-equiv="refresh" content="0; url=/api/site-config"></head>
-<body><h3>内网代理聚合网关</h3><p>前端正在构建中，当前仅提供 API。</p></body></html>`))
+	p := strings.TrimPrefix(r.URL.Path, "/")
+	if p == "" {
+		p = "index.html"
+	}
+	data, err := fs.ReadFile(staticFS, p)
+	if err != nil {
+		// SPA 回退：客户端路由（如 /admin/dashboard）落到 index.html
+		data, err = fs.ReadFile(staticFS, "index.html")
+		if err != nil {
+			writeErr(w, http.StatusNotFound, "资源不存在")
+			return
+		}
+		p = "index.html"
+	}
+	ct := mime.TypeByExtension(path.Ext(p))
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	// 避免 charset 重复追加
+	if !strings.Contains(ct, "charset=") && (strings.HasPrefix(ct, "text/") || ct == "application/javascript" || ct == "application/json") {
+		ct += "; charset=utf-8"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Header().Set("Cache-Control", "no-cache")
+	_, _ = w.Write(data)
 }
