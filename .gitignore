@@ -1,0 +1,21 @@
+# 数据与运行时产物
+data/
+*.exe
+*.log
+
+# 前端构建产物与依赖
+web/node_modules/
+web/dist/
+web/.vite/
+
+# Go
+*.test
+*.out
+
+# 系统
+Thumbs.db
+.DS_Store
+
+# IDE
+.idea/
+.vscode/
