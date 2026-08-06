@@ -1,9 +1,9 @@
 ---
 name: 问题咨询
 about: 部署、使用或运维方面的问题
-title: '[Question] '
+title: "[Question] "
 labels: question
-assignees: ''
+assignees: ""
 ---
 
 ## 问题描述

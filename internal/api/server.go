@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -194,9 +193,6 @@ func (a *adminSessions) revoke(token string) {
 	delete(a.tokens, token)
 	delete(a.expireAt, token)
 }
-
-// sanitizeIP 供日志使用
-func sanitizeIP(s string) string { return strings.TrimSpace(s) }
 
 // formatDuration 人类可读时长
 func formatDuration(d time.Duration) string {

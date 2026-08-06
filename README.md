@@ -12,18 +12,29 @@
 
 ## 目录
 
-- [背景与定位](#背景与定位)
-- [核心特性](#核心特性)
-- [架构](#架构)
-- [快速开始（部署）](#快速开始部署)
-- [从源码构建](#从源码构建)
-- [配置说明](#配置说明)
-- [文档](#文档)
-- [技术栈](#技术栈)
-- [目录结构](#目录结构)
-- [参与贡献](#参与贡献)
-- [许可证](#许可证)
-- [致谢](#致谢)
+- [内网代理聚合网关 (Intranet Proxy Gateway)](#内网代理聚合网关-intranet-proxy-gateway)
+    - [目录](#目录)
+    - [背景与定位](#背景与定位)
+    - [核心特性](#核心特性)
+        - [👤 员工端（`http://网关IP/`，无需登录）](#-员工端http网关ip无需登录)
+        - [🛠️ 管理端（`http://网关IP/admin`，需登录）](#️-管理端http网关ipadmin需登录)
+        - [⚙️ 引擎能力](#️-引擎能力)
+    - [架构](#架构)
+    - [快速开始（部署）](#快速开始部署)
+        - [环境要求](#环境要求)
+        - [三步上线](#三步上线)
+    - [从源码构建](#从源码构建)
+        - [环境要求](#环境要求-1)
+        - [Windows（一键构建）](#windows一键构建)
+        - [手动构建](#手动构建)
+        - [运行与测试](#运行与测试)
+    - [配置说明](#配置说明)
+    - [文档](#文档)
+    - [技术栈](#技术栈)
+    - [目录结构](#目录结构)
+    - [参与贡献](#参与贡献)
+    - [许可证](#许可证)
+    - [致谢](#致谢)
 
 ---
 
@@ -129,12 +140,12 @@ graph TB
 
 ### 环境要求
 
-| 项目     | 要求                                   |
-| -------- | -------------------------------------- |
-| 服务器   | Windows Server 2019/2022 或 Win10/11   |
-| 运行时   | **无需**安装 Go / Node / 任何运行时    |
-| 网关外网 | 可直连外网（拉订阅 / 健康检查 / 探测） |
-| 端口     | 80（Web）、7890（代理）、9090（仅本机）|
+| 项目     | 要求                                    |
+| -------- | --------------------------------------- |
+| 服务器   | Windows Server 2019/2022 或 Win10/11    |
+| 运行时   | **无需**安装 Go / Node / 任何运行时     |
+| 网关外网 | 可直连外网（拉订阅 / 健康检查 / 探测）  |
+| 端口     | 80（Web）、7890（代理）、9090（仅本机） |
 
 ### 三步上线
 
@@ -146,10 +157,10 @@ graph TB
 
 ```yaml
 proxy:
-  controller_secret: "换成强随机字符串"   # 内核控制器密钥，仅本机使用
+    controller_secret: "换成强随机字符串" # 内核控制器密钥，仅本机使用
 
 admin:
-  initial_password: "换成强密码"          # 仅首次启动创建初始管理员时生效
+    initial_password: "换成强密码" # 仅首次启动创建初始管理员时生效
 ```
 
 **3. 安装为 Windows 服务（推荐）**
@@ -218,44 +229,44 @@ powershell -File scripts/stress-test.ps1 -DurationMinutes 1
 
 所有配置集中在 `config.yaml`（默认值见 [`config.yaml.example`](config.yaml.example)，完整参考见 [`docs/CONFIG-REFERENCE.md`](docs/CONFIG-REFERENCE.md)）。
 
-| 字段段        | 说明                                             | 生效方式       |
-| ------------- | ------------------------------------------------ | -------------- |
-| `server`      | Web 监听地址 / 端口 / HTTPS                      | 重启服务       |
-| `proxy`       | 代理端口 / 内核控制器地址与密钥                  | 重启服务       |
-| `data_dir`    | 数据目录（SQLite / 日志 / 证书）                 | 重启服务       |
-| `admin`       | 初始管理员账号密码（仅空表时创建一次）           | 重启服务       |
-| `balancer`    | 评分权重 α/β/γ、切换冷却                         | 后台热重载     |
-| `health`      | 健康检查周期 / 超时 / 阈值 / 探测目标            | 后台热重载     |
-| `subscription`| 订阅自动更新间隔                                 | 重启服务       |
-| `session`     | 会话过期回收                                     | 重启服务       |
-| `log`         | 日志级别 / 保留天数                              | 重启服务       |
+| 字段段         | 说明                                   | 生效方式   |
+| -------------- | -------------------------------------- | ---------- |
+| `server`       | Web 监听地址 / 端口 / HTTPS            | 重启服务   |
+| `proxy`        | 代理端口 / 内核控制器地址与密钥        | 重启服务   |
+| `data_dir`     | 数据目录（SQLite / 日志 / 证书）       | 重启服务   |
+| `admin`        | 初始管理员账号密码（仅空表时创建一次） | 重启服务   |
+| `balancer`     | 评分权重 α/β/γ、切换冷却               | 后台热重载 |
+| `health`       | 健康检查周期 / 超时 / 阈值 / 探测目标  | 后台热重载 |
+| `subscription` | 订阅自动更新间隔                       | 重启服务   |
+| `session`      | 会话过期回收                           | 重启服务   |
+| `log`          | 日志级别 / 保留天数                    | 重启服务   |
 
 ---
 
 ## 文档
 
-| 文档                            | 说明                                         |
-| ------------------------------- | -------------------------------------------- |
-| [`docs/PRD.md`](docs/PRD.md)                    | 项目需求规格书（角色 / 功能 / 验收标准）     |
-| [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)      | 部署手册（Windows 服务 / 防火墙 / HTTPS）    |
-| [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md)      | 用户手册（员工端 + 管理端）                  |
-| [`docs/OPS-FAQ.md`](docs/OPS-FAQ.md)            | 运维 FAQ（排障 / 演练 / 升级）               |
-| [`docs/CONFIG-REFERENCE.md`](docs/CONFIG-REFERENCE.md) | config.yaml 配置参考                  |
-| [`docs/EXECUTION-PLAN.md`](docs/EXECUTION-PLAN.md)       | 详细执行计划（M0~M3）                |
-| [`docs/acceptance-report.md`](docs/acceptance-report.md) | 端到端验收报告（S1-S9 + E/A/C 清单） |
-| [`docs/research/tech-route-research.md`](docs/research/tech-route-research.md) | 技术路线调研（一手来源） |
+| 文档                                                                           | 说明                                      |
+| ------------------------------------------------------------------------------ | ----------------------------------------- |
+| [`docs/PRD.md`](docs/PRD.md)                                                   | 项目需求规格书（角色 / 功能 / 验收标准）  |
+| [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)                                     | 部署手册（Windows 服务 / 防火墙 / HTTPS） |
+| [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md)                                     | 用户手册（员工端 + 管理端）               |
+| [`docs/OPS-FAQ.md`](docs/OPS-FAQ.md)                                           | 运维 FAQ（排障 / 演练 / 升级）            |
+| [`docs/CONFIG-REFERENCE.md`](docs/CONFIG-REFERENCE.md)                         | config.yaml 配置参考                      |
+| [`docs/EXECUTION-PLAN.md`](docs/EXECUTION-PLAN.md)                             | 详细执行计划（M0~M3）                     |
+| [`docs/acceptance-report.md`](docs/acceptance-report.md)                       | 端到端验收报告（S1-S9 + E/A/C 清单）      |
+| [`docs/research/tech-route-research.md`](docs/research/tech-route-research.md) | 技术路线调研（一手来源）                  |
 
 ---
 
 ## 技术栈
 
-| 层       | 技术                                                                                    |
-| -------- | --------------------------------------------------------------------------------------- |
-| 后端     | Go 1.26+、[mihomo（Clash Meta）](https://github.com/MetaCubeX/mihomo)（内嵌内核）、modernc.org/sqlite（无 CGO）、golang.org/x/sys（Windows 服务） |
-| 前端     | Vite + React 18 + TypeScript + shadcn/ui + Tailwind CSS + lucide-react + React Router   |
-| 存储     | SQLite（WAL 模式，单文件零依赖）                                                        |
-| 认证     | bcrypt + session cookie（多管理员）                                                     |
-| 部署     | 单二进制 + Windows 服务（SCM 自启 / 崩溃重启）+ Go embed 内嵌前端                       |
+| 层   | 技术                                                                                                                                              |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 后端 | Go 1.26+、[mihomo（Clash Meta）](https://github.com/MetaCubeX/mihomo)（内嵌内核）、modernc.org/sqlite（无 CGO）、golang.org/x/sys（Windows 服务） |
+| 前端 | Vite + React 18 + TypeScript + shadcn/ui + Tailwind CSS + lucide-react + React Router                                                             |
+| 存储 | SQLite（WAL 模式，单文件零依赖）                                                                                                                  |
+| 认证 | bcrypt + session cookie（多管理员）                                                                                                               |
+| 部署 | 单二进制 + Windows 服务（SCM 自启 / 崩溃重启）+ Go embed 内嵌前端                                                                                 |
 
 ---
 
