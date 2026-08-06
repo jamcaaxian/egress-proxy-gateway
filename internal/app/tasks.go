@@ -156,7 +156,7 @@ func (s *Service) ImportSubscription(sub *db.Subscription) (int, error) {
 }
 
 // autoUpdateSubscriptions 自动更新启用的订阅
-func (s *Service) autoUpdateSubscriptions(ctx context.Context) {
+func (s *Service) autoUpdateSubscriptions() {
 	subs, err := s.store.ListSubscriptions()
 	if err != nil {
 		return
@@ -181,7 +181,7 @@ func (s *Service) autoUpdateSubscriptions(ctx context.Context) {
 // ============ 清理任务 ============
 
 // cleanupOnce 清理过期会话与超期审计日志
-func (s *Service) cleanupOnce(ctx context.Context) {
+func (s *Service) cleanupOnce() {
 	// 会话过期回收
 	cut := time.Now().Add(-time.Duration(s.settings.SessionExpireHours) * time.Hour)
 	n, err := s.store.DeleteStaleSessions(cut.UTC().Format(time.RFC3339Nano))
@@ -323,7 +323,7 @@ func toInt(v any) (int, bool) {
 
 // detectGatewayIP 探测网关自身内网 IPv4（用于直连白名单与页面注入）。
 // 优先 RFC1918 私网段，跳过 fake-ip 保留段（198.18.0.0/15）与回环。
-func detectGatewayIP(listen string) string {
+func detectGatewayIP() string {
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return ""

@@ -127,7 +127,7 @@ func (s *Service) seedAdmin() error {
 
 // Start 启动服务：解析网关 IP → 生成并启动内核 → 启动调度器
 func (s *Service) Start() error {
-	s.gatewayIP = detectGatewayIP(s.cfg.Server.Listen)
+	s.gatewayIP = detectGatewayIP()
 
 	yaml, err := s.buildConfigYAML()
 	if err != nil {
@@ -183,9 +183,9 @@ func (s *Service) runSchedulers(ctx context.Context) {
 		case <-healthTicker.C:
 			s.healthCheckOnce(ctx)
 		case <-subTicker.C:
-			s.autoUpdateSubscriptions(ctx)
+			s.autoUpdateSubscriptions()
 		case <-cleanTicker.C:
-			s.cleanupOnce(ctx)
+			s.cleanupOnce()
 		}
 	}
 }
