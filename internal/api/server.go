@@ -75,6 +75,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/admin/nodes", s.auth(s.handleCreateNode))
 	m.HandleFunc("PUT /api/admin/nodes/{id}", s.auth(s.handleUpdateNode))
 	m.HandleFunc("DELETE /api/admin/nodes/{id}", s.auth(s.handleDeleteNode))
+	m.HandleFunc("POST /api/admin/nodes/speedtest", s.auth(s.handleSpeedTest))
 	m.HandleFunc("GET /api/admin/connections", s.auth(s.handleConnections))
 	m.HandleFunc("POST /api/admin/connections/{ip}/switch", s.auth(s.handleAdminSwitch))
 	m.HandleFunc("GET /api/admin/rules", s.auth(s.handleGetRules))

@@ -53,7 +53,7 @@ export default function ConnectionsPage() {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h2 className="text-xl font-semibold">连接监控</h2>
+        <h2 className="text-xl font-semibold tracking-tight">连接监控</h2>
         <Button variant="outline" size="sm" onClick={() => void load()}>
           <RefreshCw className="h-4 w-4" /> 刷新
         </Button>

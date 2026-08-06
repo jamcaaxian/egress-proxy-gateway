@@ -395,6 +395,13 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// handleSpeedTest 手动触发一轮全节点测速（健康检查 + 延迟/出口 IP 刷新）
+func (s *Server) handleSpeedTest(w http.ResponseWriter, r *http.Request) {
+	s.svc.RunHealthCheck(r.Context())
+	s.svc.Audit().Info(s.currentAdmin(r).Username, "node_speedtest", "手动触发全节点测速")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 // ============ 连接监控（FR-ADM-05） ============
 
 func (s *Server) handleConnections(w http.ResponseWriter, r *http.Request) {

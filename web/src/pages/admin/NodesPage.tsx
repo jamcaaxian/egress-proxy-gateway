@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
-import { Plus, Wrench, Trash2, Play, Pause } from "lucide-react"
+import { Plus, Wrench, Trash2, Play, Pause, Zap, Loader2 } from "lucide-react"
 import { api, errMsg, type NodeAdmin } from "@/api/client"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -26,6 +26,7 @@ const statusBadge: Record<string, { label: string; variant: "success" | "warning
 export default function NodesPage() {
   const [nodes, setNodes] = useState<NodeAdmin[]>([])
   const [filter, setFilter] = useState("")
+  const [testing, setTesting] = useState(false)
   const [dialog, setDialog] = useState(false)
   const [delId, setDelId] = useState<number | null>(null)
   const [form, setForm] = useState({
@@ -103,12 +104,29 @@ export default function NodesPage() {
     }
   }
 
+  const speedTest = async () => {
+    setTesting(true)
+    try {
+      await api.post("/api/admin/nodes/speedtest")
+      toast({ title: "测速完成", description: "已刷新全部节点延迟、状态与出口 IP" })
+      void load()
+    } catch (e) {
+      toast({ variant: "destructive", title: "测速失败", description: errMsg(e) })
+    } finally {
+      setTesting(false)
+    }
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h2 className="text-xl font-semibold">节点管理</h2>
+        <h2 className="text-xl font-semibold tracking-tight">节点管理</h2>
         <div className="flex items-center gap-2">
           <Input className="w-56" placeholder="搜索名称/地址" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          <Button variant="outline" onClick={speedTest} disabled={testing}>
+            {testing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Zap className="h-4 w-4" />}
+            {testing ? "测速中…" : "一键测速"}
+          </Button>
           <Button onClick={() => setDialog(true)}>
             <Plus className="h-4 w-4" /> 手动添加
           </Button>

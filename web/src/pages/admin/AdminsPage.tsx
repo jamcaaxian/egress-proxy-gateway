@@ -80,7 +80,7 @@ export default function AdminsPage() {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h2 className="text-xl font-semibold">账号管理</h2>
+        <h2 className="text-xl font-semibold tracking-tight">账号管理</h2>
         <Button onClick={() => setDialog(true)}>
           <Plus className="h-4 w-4" /> 新增管理员
         </Button>

@@ -37,7 +37,7 @@ export default function LogsPage() {
 
   return (
     <div className="space-y-4">
-      <h2 className="text-xl font-semibold">操作日志</h2>
+      <h2 className="text-xl font-semibold tracking-tight">操作日志</h2>
       <div className="flex items-center gap-2">
         <Input className="w-56" placeholder="搜索关键字" value={keyword} onChange={(e) => { setKeyword(e.target.value); setPage(1) }} />
         <select

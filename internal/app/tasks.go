@@ -67,6 +67,12 @@ func (s *Service) healthCheckOnce(ctx context.Context) {
 	}
 }
 
+// RunHealthCheck 立即执行一轮全节点健康检查（管理端「一键测速」）。
+// 同步执行；调用方可等其结束后读取最新节点状态。
+func (s *Service) RunHealthCheck(ctx context.Context) {
+	s.healthCheckOnce(ctx)
+}
+
 // probeExitIP 尽力经节点探测出口 IP（多目标轮换），失败返回空串
 func (s *Service) probeExitIP(ctx context.Context, nodeName string, timeout time.Duration) string {
 	targets := s.settings.ProbeTargets

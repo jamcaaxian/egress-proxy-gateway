@@ -79,7 +79,7 @@ export default function SubscriptionsPage() {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h2 className="text-xl font-semibold">订阅管理</h2>
+        <h2 className="text-xl font-semibold tracking-tight">订阅管理</h2>
         <Button onClick={() => setDialog(true)}>
           <Plus className="h-4 w-4" /> 添加订阅
         </Button>

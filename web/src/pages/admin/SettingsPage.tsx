@@ -42,7 +42,7 @@ export default function SettingsPage() {
   return (
     <div className="max-w-3xl space-y-4">
       <div className="flex items-center justify-between">
-        <h2 className="text-xl font-semibold">系统设置</h2>
+        <h2 className="text-xl font-semibold tracking-tight">系统设置</h2>
         <Button onClick={save} disabled={saving}>
           <Save className="h-4 w-4" /> {saving ? "保存中…" : "保存"}
         </Button>
