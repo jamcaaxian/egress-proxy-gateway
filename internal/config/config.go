@@ -52,6 +52,7 @@ type HealthConfig struct {
 	IntervalSeconds int      `yaml:"interval_seconds"`
 	TimeoutSeconds  int      `yaml:"timeout_seconds"`
 	FailThreshold   int      `yaml:"fail_threshold"`
+	HealthURL       string   `yaml:"health_url"`
 	ProbeTargets    []string `yaml:"probe_targets"`
 	TestTargets     []string `yaml:"test_targets"`
 }

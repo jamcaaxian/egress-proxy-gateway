@@ -39,7 +39,9 @@ health:
   timeout_seconds: 5
   # 连续失败剔除阈值
   fail_threshold: 3
-  # 探测目标（多目标轮换）
+  # 健康检查目标（与内核 url-test 对齐，判定节点在线状态）
+  health_url: "http://www.gstatic.com/generate_204"
+  # 出口 IP 探测目标（多目标轮换）
   probe_targets:
     - "https://api.ipify.org?format=json"
     - "https://ifconfig.me/ip"

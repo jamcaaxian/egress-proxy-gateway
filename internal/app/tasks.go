@@ -20,7 +20,9 @@ import (
 // ============ 健康检查与出口 IP 探测（FR-CORE-02） ============
 
 // healthCheckOnce 对启用且在内核中的节点逐一探测：
-// 成功 → online（记录延迟/出口IP）；连续失败达阈值 → down 并迁移其上员工。
+// 先用健康目标（gstatic，与 mihomo url-test 对齐）判定状态与延迟，
+// 再尽力经节点探测出口 IP（失败不影响状态）。
+// 连续失败达阈值 → down 并迁移其上员工。
 func (s *Service) healthCheckOnce(ctx context.Context) {
 	nodes, err := s.store.ListEnabledNodes()
 	if err != nil {
@@ -31,20 +33,20 @@ func (s *Service) healthCheckOnce(ctx context.Context) {
 	for _, n := range s.kernel.NodeNames() {
 		active[n] = true
 	}
-	targets := s.settings.ProbeTargets
-	if len(targets) == 0 {
-		return
-	}
 	timeout := time.Duration(s.settings.HealthTimeoutSeconds) * time.Second
+	healthURL := s.settings.HealthURL
+	if healthURL == "" {
+		healthURL = "http://www.gstatic.com/generate_204"
+	}
 
 	for _, n := range nodes {
 		if !active[n.Name] {
 			continue
 		}
-		// 目标轮换，避免单点压力
-		target := targets[s.probeRotate%len(targets)]
-		latency, exitIP, err := s.kernel.ProbeNode(ctx, n.Name, target, timeout)
+		latency, _, err := s.kernel.ProbeNode(ctx, n.Name, healthURL, timeout)
 		if err == nil {
+			// 健康：尽力探测出口 IP
+			exitIP := s.probeExitIP(ctx, n.Name, timeout)
 			if n.Status != db.NodeOnline {
 				s.audit.Info(n.Name, "node_recovered", "节点恢复在线，延迟 "+fmt.Sprint(latency)+"ms")
 			}
@@ -63,7 +65,21 @@ func (s *Service) healthCheckOnce(ctx context.Context) {
 			_ = s.store.UpdateNodeHealth(n.ID, db.NodeProbing, n.LatencyMS, n.ExitIP, fail)
 		}
 	}
+}
+
+// probeExitIP 尽力经节点探测出口 IP（多目标轮换），失败返回空串
+func (s *Service) probeExitIP(ctx context.Context, nodeName string, timeout time.Duration) string {
+	targets := s.settings.ProbeTargets
+	if len(targets) == 0 {
+		return ""
+	}
 	s.probeRotate++
+	target := targets[s.probeRotate%len(targets)]
+	_, exitIP, err := s.kernel.ProbeNode(ctx, nodeName, target, timeout)
+	if err != nil {
+		return ""
+	}
+	return exitIP
 }
 
 // ============ 订阅拉取与解析（FR-CORE-01 / FR-ADM-03） ============

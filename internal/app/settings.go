@@ -20,7 +20,8 @@ type Settings struct {
 	HealthIntervalSeconds  int      `json:"healthIntervalSeconds"`
 	HealthTimeoutSeconds   int      `json:"healthTimeoutSeconds"`
 	FailThreshold          int      `json:"failThreshold"`
-	ProbeTargets           []string `json:"probeTargets"`
+	HealthURL              string   `json:"healthUrl"`   // 健康检查目标（与 mihomo url-test 对齐）
+	ProbeTargets           []string `json:"probeTargets"` // 出口 IP 探测目标（多目标轮换）
 	TestTargets            []string `json:"testTargets"`
 	AutoUpdateMinutes      int      `json:"autoUpdateMinutes"`
 	SessionExpireHours     int      `json:"sessionExpireHours"`
@@ -41,6 +42,7 @@ func loadSettings(store *db.Store, cfg *config.Config) (*Settings, error) {
 		HealthIntervalSeconds: cfg.Health.IntervalSeconds,
 		HealthTimeoutSeconds:  cfg.Health.TimeoutSeconds,
 		FailThreshold:         cfg.Health.FailThreshold,
+		HealthURL:             "http://www.gstatic.com/generate_204",
 		ProbeTargets:          cfg.Health.ProbeTargets,
 		TestTargets:           cfg.Health.TestTargets,
 		AutoUpdateMinutes:     cfg.Subscription.AutoUpdateMinutes,
