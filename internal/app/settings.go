@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	"gateway/internal/balancer"
-	"gateway/internal/config"
-	"gateway/internal/db"
+	"github.com/jamcaaxian/intranet-proxy-gateway/internal/balancer"
+	"github.com/jamcaaxian/intranet-proxy-gateway/internal/config"
+	"github.com/jamcaaxian/intranet-proxy-gateway/internal/db"
 )
 
 // Settings 系统设置（FR-ADM-08）。默认值来自 config.yaml，

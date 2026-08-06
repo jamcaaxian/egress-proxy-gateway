@@ -1,7 +1,7 @@
 // Package audit 提供审计日志写入（对应 PRD FR-ADM-09 / FR-CORE-07）。
 package audit
 
-import "gateway/internal/db"
+import "github.com/jamcaaxian/intranet-proxy-gateway/internal/db"
 
 // Logger 审计日志写入器
 type Logger struct {

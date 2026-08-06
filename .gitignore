@@ -4,8 +4,15 @@ data/
 *.exe~
 *.log
 
+# 交叉编译产物（Linux / macOS）
+gateway-linux-*
+gateway-darwin-*
+
 # 本地配置（含订阅凭据/密码），只提交 config.yaml.example
 config.yaml
+
+# 内部开发记录（个人笔记，不对外发布）
+docs/DEVELOPMENT-PROMPTS.md
 
 # 前端构建产物与依赖
 web/node_modules/

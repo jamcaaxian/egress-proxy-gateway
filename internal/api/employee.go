@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"gateway/internal/db"
-	"gateway/internal/scripts"
+	"github.com/jamcaaxian/intranet-proxy-gateway/internal/db"
+	"github.com/jamcaaxian/intranet-proxy-gateway/internal/scripts"
 )
 
 // handleSiteConfig 员工端站点配置（FR-EMP-01/02/06）

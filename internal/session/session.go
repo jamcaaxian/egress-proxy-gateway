@@ -3,7 +3,7 @@
 package session
 
 import (
-	"gateway/internal/db"
+	"github.com/jamcaaxian/intranet-proxy-gateway/internal/db"
 )
 
 // Manager 会话管理器

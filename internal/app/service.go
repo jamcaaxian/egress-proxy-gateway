@@ -10,13 +10,13 @@ import (
 	"sync"
 	"time"
 
-	"gateway/internal/audit"
-	"gateway/internal/balancer"
-	"gateway/internal/config"
-	"gateway/internal/db"
-	"gateway/internal/kernel"
-	"gateway/internal/rules"
-	"gateway/internal/session"
+	"github.com/jamcaaxian/intranet-proxy-gateway/internal/audit"
+	"github.com/jamcaaxian/intranet-proxy-gateway/internal/balancer"
+	"github.com/jamcaaxian/intranet-proxy-gateway/internal/config"
+	"github.com/jamcaaxian/intranet-proxy-gateway/internal/db"
+	"github.com/jamcaaxian/intranet-proxy-gateway/internal/kernel"
+	"github.com/jamcaaxian/intranet-proxy-gateway/internal/rules"
+	"github.com/jamcaaxian/intranet-proxy-gateway/internal/session"
 
 	"golang.org/x/crypto/bcrypt"
 )

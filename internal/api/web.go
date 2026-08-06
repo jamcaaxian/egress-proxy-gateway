@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"gateway/web"
+	"github.com/jamcaaxian/intranet-proxy-gateway/web"
 )
 
 // staticFS 前端构建产物（web/dist）

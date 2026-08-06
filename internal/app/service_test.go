@@ -3,8 +3,8 @@ package app
 import (
 	"testing"
 
-	"gateway/internal/config"
-	"gateway/internal/db"
+	"github.com/jamcaaxian/intranet-proxy-gateway/internal/config"
+	"github.com/jamcaaxian/intranet-proxy-gateway/internal/db"
 )
 
 // newTestService 构造一个带临时数据库、未启动内核的服务

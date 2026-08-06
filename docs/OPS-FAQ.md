@@ -11,6 +11,7 @@
     - [5. Windows 服务问题](#5-windows-服务问题)
     - [6. 性能与稳定性](#6-性能与稳定性)
     - [7. 故障演练方法](#7-故障演练方法)
+    - [8. 数据备份与恢复](#8-数据备份与恢复)
         - [演练 A：节点故障转移（对应 S4/S8）](#演练-a节点故障转移对应-s4s8)
         - [演练 B：订阅失效（对应 C-5）](#演练-b订阅失效对应-c-5)
         - [演练 C：整体断网兜底](#演练-c整体断网兜底)
@@ -182,3 +183,52 @@ tasklist | findstr <PID>
 :: 2. 员工端显示节点不可用，但内核 GLOBAL 兜底组仍尽力转发
 :: 3. 恢复任一节点，系统自动恢复
 ```
+
+---
+
+## 8. 数据备份与恢复
+
+### 备份内容
+
+| 数据             | 位置                 | 说明                                   |
+| ---------------- | -------------------- | -------------------------------------- |
+| 核心数据库       | `data/gateway.db`    | 管理员 / 订阅 / 节点 / 会话 / 规则 / 审计 / 设置 |
+| 自签证书         | `data/cert.pem` / `data/key.pem` | 启用 HTTPS 时需一并备份    |
+| 内核缓存         | `data/` 其余文件     | 可重新生成，非必须                     |
+| 配置文件         | `config.yaml`        | 含控制器密钥，注意保密                 |
+
+### 备份方式
+
+**方式一：停止服务后整体复制（最稳妥）**
+
+```bat
+sc stop GatewayProxyService
+xcopy C:\gateway\data C:\backup\gateway-data\ /E /I
+sc start GatewayProxyService
+```
+
+**方式二：SQLite 在线备份（不停服）**
+
+使用任意 SQLite 客户端（如 DB Browser for SQLite）执行：
+
+```sql
+VACUUM INTO 'C:/backup/gateway.db';
+```
+
+> 数据库已启用 WAL 模式，在线备份请使用 `VACUUM INTO` 或 `sqlite3 .backup`，不要直接复制主库文件。
+
+### 恢复
+
+```bat
+:: 1. 停止服务
+sc stop GatewayProxyService
+:: 2. 用备份替换 data\gateway.db（保留当前 config.yaml）
+:: 3. 启动服务
+sc start GatewayProxyService
+```
+
+### 建议
+
+- 定时备份任务（如每日）放入 `data\` 所在磁盘之外，避免同盘故障。
+- 升级前**必须**先备份（见 §5 升级流程）。
+- `config.yaml` 含 `controller_secret` 等密钥，备份时应加密存放。

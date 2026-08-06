@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"gateway/internal/db"
+	"github.com/jamcaaxian/intranet-proxy-gateway/internal/db"
 )
 
 // Options 评分权重

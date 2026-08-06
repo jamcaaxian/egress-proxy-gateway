@@ -1,6 +1,25 @@
 # 内网代理聚合网关 · 部署文档
 
 > 适用于 Windows Server 2019/2022 / Windows 10/11，单二进制部署，无需安装运行时。
+> 相关文档：[用户手册](USER-GUIDE.md) ｜ [运维 FAQ](OPS-FAQ.md) ｜ [配置参考](CONFIG-REFERENCE.md)
+
+---
+
+## 0. 获取程序
+
+**方式一：从 GitHub Releases 下载（推荐，无需构建环境）**
+
+前往 [Releases](https://github.com/jamcaaxian/intranet-proxy-gateway/releases) 下载最新版 `gateway.exe` 与 `config.yaml.example`。
+
+**方式二：从源码构建**
+
+需要 Go ≥ 1.22 与 Node ≥ 18，执行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build.ps1
+```
+
+构建说明详见 [README.md「从源码构建」](../README.md#从源码构建)。
 
 ---
 
@@ -124,3 +143,41 @@ netsh advfirewall firewall add rule name="Gateway-Proxy-7890" dir=in action=allo
 | 员工设置代理后无法上网                   | 确认 7890 防火墙放行；`curl -x http://网关IP:7890 https://www.google.com` 测试 |
 | 服务启动失败（事件查看器）               | 检查 `config.yaml` 语法；端口是否被占；`data/` 是否可写                        |
 | 员工端显示「未检测到代理」               | 网关 IP 无法从客户端探测到出口 IP 时属正常，见用户手册「连通性检测」           |
+
+## 9. Linux / macOS 部署（可选）
+
+> 程序为 Go 单二进制，可在 Linux / macOS 上以前台方式运行。**Windows 服务安装/卸载（`-install` / `-uninstall`）仅支持 Windows**；Linux 下自启请使用 systemd，macOS 请使用 launchd。
+
+```bash
+# 交叉编译（Linux amd64 / macOS arm64 等）
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o gateway ./cmd/gateway
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o gateway ./cmd/gateway
+
+# 前台运行
+./gateway -config config.yaml
+```
+
+Linux systemd 服务示例：
+
+```ini
+# /etc/systemd/system/gateway.service
+[Unit]
+Description=Intranet Proxy Gateway
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/gateway
+ExecStart=/opt/gateway/gateway -config /opt/gateway/config.yaml
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo cp gateway config.yaml /opt/gateway/
+sudo systemctl daemon-reload
+sudo systemctl enable --now gateway
+```

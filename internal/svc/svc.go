@@ -1,3 +1,5 @@
+//go:build windows
+
 // Package svc 提供 Windows 服务支持（golang.org/x/sys/windows/svc）。
 // 前台运行与 SCM 服务模式共用同一套启动逻辑。
 package svc
