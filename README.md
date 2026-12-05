@@ -127,16 +127,25 @@ graph TB
 
 ## 从源码构建
 
-需要 Go 1.27.4、Node.js 22.12 或更新版本及 npm。CI 固定 Node.js 24.22.3，前端使用锁文件安装。Windows 可运行 `build.ps1`，其他系统可执行以下命令。
+需要 Go 1.27.4、Node.js 22.12 或更新版本及 npm。前端使用锁文件安装。Windows 可运行 `build.ps1`，其他系统可执行以下命令。
 
 ```bash
 npm --prefix web ci
 npm --prefix web run build
 CGO_ENABLED=0 go build -trimpath -o gateway ./cmd/gateway
-go test -race ./...
 ```
 
 开发时在 Web 目录运行 `npm run dev`。Vite 默认转发到 `127.0.0.1:18080`，可通过 `EGRESS_GATEWAY_DEV_API` 修改。干净检出即可运行 Go 测试，生产二进制在前端编译后嵌入管理页面。
+
+## 开发时验证
+
+提交前在仓库根目录运行本地检查。
+
+```bash
+npm --prefix web run verify
+```
+
+检查覆盖 Go 测试与静态分析、前端生产构建、依赖漏洞扫描和 Windows、Linux、macOS 的交叉编译。Linux 环境同时运行 Go 竞态检测。发布资产在本地构建、核对后手动上传。 [贡献指南](CONTRIBUTING.md)
 
 ## 配置说明
 

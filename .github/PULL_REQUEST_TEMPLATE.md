@@ -13,9 +13,7 @@
 
 ## 测试
 
-- [ ] `go test ./...` 通过
-- [ ] `CGO_ENABLED=0 go build ./...` 通过
-- [ ] 前端 `npm run build` 通过（如涉及前端改动）
+- [ ] `npm --prefix web run verify` 在开发环境通过
 - [ ] 已在真实环境验证（如涉及行为变更）
 
 ## 补充说明

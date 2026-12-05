@@ -12,6 +12,7 @@
     - [提交流程](#提交流程)
     - [代码风格](#代码风格)
     - [测试](#测试)
+    - [发布资产](#发布资产)
     - [文档](#文档)
 
 ---
@@ -58,10 +59,9 @@ CGO_ENABLED=0 go build ./...
 ## 提交流程
 
 1. **Fork** 本仓库并创建特性分支：`git checkout -b feat/my-feature`
-2. 提交你的修改（遵循上方提交规范）
-3. **运行全部测试**：`go test ./...`
-4. **验证构建**：`CGO_ENABLED=0 go build ./...`
-5. 发起 Pull Request，标题使用提交规范前缀，描述中说明：
+2. 完成修改后运行本地验证 `npm --prefix web run verify`。
+3. 提交你的修改，提交信息遵循上方约定。
+4. 发起 Pull Request，标题使用提交规范前缀，描述中说明：
     - 改动内容与动机
     - 测试结果
     - 关联的 Issue（如有）
@@ -73,8 +73,16 @@ CGO_ENABLED=0 go build ./...
 
 ## 测试
 
-- 后端：`go test ./...`（balancer / db / proxyuri / app 等已有测试，新增逻辑请尽量补充）。
+- `npm --prefix web run verify` 执行当前系统上的 Go 测试和 `go vet`，安装锁定的前端依赖并编译生产页面，扫描 Go 和 npm 依赖，然后交叉编译 Windows x64、Linux x64、macOS arm64。交叉编译产物写入临时目录，校验嵌入的 Git 提交号和工作树状态后自动清理。
+- Linux 或 WSL 上执行本地验证时还会运行 `go test -race`，需要启用 CGO 并安装 C 编译器。Windows 原生测试可在 Windows 上用同一命令执行。
+- 迭代时可单独运行 `go test ./...` 或 `npm --prefix web run build`。
 - 压测：`powershell -File scripts/stress-test.ps1`（本机代理固定测试上游的基准）。
+
+## 发布资产
+
+在目标标签对应的干净 Git 工作树中通过本地验证，再将发布二进制构建到工作树之外。构建时使用 `-buildvcs=true`，通过 `go version -m` 核对 `vcs.revision` 与目标提交一致，并确认 `vcs.modified=false`。 [源码构建说明](README.md#从源码构建)
+
+为实际上传的二进制生成 `SHA256SUMS.txt`，将两者手动上传到对应的版本发布页。
 
 ## 文档
 
