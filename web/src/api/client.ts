@@ -3,6 +3,18 @@ import axios from "axios";
 // 后端 API 客户端：同源（经网关 web 端口），自动携带 cookie
 export const api = axios.create({ baseURL: "", timeout: 30000, withCredentials: true });
 
+export const sessionExpiredEvent = "gateway-session-expired";
+
+api.interceptors.response.use(response => response, error => {
+    if (error.response?.status === 401 &&
+        error.config?.url?.startsWith("/api/admin/") &&
+        !error.config.url.endsWith("/login") &&
+        !error.config.url.endsWith("/me")) {
+        window.dispatchEvent(new Event(sessionExpiredEvent));
+    }
+    return Promise.reject(error);
+});
+
 // 统一错误提取
 export function errMsg(e: unknown): string {
     if (axios.isAxiosError(e)) {
@@ -17,6 +29,7 @@ export function errMsg(e: unknown): string {
 
 export interface SiteConfig {
     gatewayIP: string;
+    proxyAddress: string;
     proxyPort: number;
     probeTargets: string[];
     testTargets: string[];
@@ -50,18 +63,19 @@ export interface NodeAdmin {
     failCount: number;
     source: string;
     remark: string;
+    configError: string;
     connectionCount: number;
-    lastCheckAt: string;
+    lastCheckAt: string | null;
 }
 
 export interface Subscription {
     id: number;
     name: string;
-    url: string;
-    format: string;
+    host: string;
+    format: "auto" | "clash" | "uri";
     enabled: boolean;
     autoUpdateMinutes: number;
-    lastUpdateAt: string;
+    lastUpdateAt: string | null;
     nodeCount: number;
 }
 
@@ -92,6 +106,8 @@ export interface AuditLog {
 
 export interface Stats {
     nodeCount: number;
+    ready: boolean;
+    connectionCounts: Record<string, number>;
     onlineNodes: number;
     downNodes: number;
     maintainNodes: number;
@@ -115,5 +131,4 @@ export interface SystemSettings {
     sessionExpireHours: number;
     logRetentionDays: number;
     fallback: string;
-    rebalanceEnabled: boolean;
 }

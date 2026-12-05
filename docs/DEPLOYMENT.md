@@ -1,183 +1,58 @@
-# 内网代理聚合网关 · 部署文档
+# 内网代理聚合网关部署
 
-> 适用于 Windows Server 2019/2022 / Windows 10/11，单二进制部署，无需安装运行时。
-> 相关文档：[用户手册](USER-GUIDE.md) ｜ [运维 FAQ](OPS-FAQ.md) ｜ [配置参考](CONFIG-REFERENCE.md)
+## 下载与本机启动
 
----
+从当前维护版本的发布页下载适合系统的二进制和 `SHA256SUMS.txt`。核对摘要后，将程序和 `config.yaml.example` 放在同一目录。Windows 安装脚本使用文件名 `gateway.exe`。
 
-## 0. 获取程序
-
-**方式一：从 GitHub Releases 下载（推荐，无需构建环境）**
-
-前往 [Releases](https://github.com/jamcaaxian/egress-proxy-gateway/releases) 下载最新版 `gateway.exe` 与 `config.yaml.example`。
-
-**方式二：从源码构建**
-
-需要 Go ≥ 1.22 与 Node ≥ 18，执行：
+复制示例为 `config.yaml`。首次启动前，在程序所在目录执行以下命令，按提示设置唯一的管理员密码。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build.ps1
+Copy-Item config.yaml.example config.yaml
+.\gateway.exe -config config.yaml -reset-admin
+.\gateway.exe -config config.yaml
 ```
 
-构建说明详见 [README.md「从源码构建」](../README.md#从源码构建)。
+Linux 和 macOS 使用 `cp` 和相应的二进制。交互外可以通过 `EGRESS_GATEWAY_ADMIN_PASSWORD` 提供密码。恢复命令只更新配置所指定的账号，并记录本机恢复事件。
 
----
+默认网页是 `http://127.0.0.1:18080/`，管理页在 `/admin`，代理是 `127.0.0.1:7890`。访问 `/readyz` 可检查代理监听和规则状态。缺少配置、无安全管理员或监听端口被占用会导致启动失败。
 
-## 1. 交付物清单
+## 开放给员工网段
 
-| 文件          | 说明                                                             |
-| ------------- | ---------------------------------------------------------------- |
-| `gateway.exe` | 主程序（约 66MB，Go + 内嵌 mihomo 内核 + 内嵌 Web 前端，单文件） |
-| `config.yaml` | 配置文件（首次部署时从 `config.yaml.example` 复制）              |
-| `install.bat` | 一键安装脚本（管理员运行：放行防火墙 + 注册 Windows 服务）       |
-| `build.ps1`   | 从源码构建脚本                                                   |
+选定网关的实际监听 IP 和员工访问地址。将 `proxy.listen` 设置为指定接口，将 `proxy.client_cidrs` 设置为员工来源网段。多个网卡或通配监听时用 `proxy.public_address` 指定员工可以到达的 DNS 名称或 IP。
 
-## 2. 部署步骤
+Web 监听非回环地址必须启用 HTTPS。使用内部 CA 签发的证书，或在 `server.cert_names` 列出客户端访问的名称后运行 `gateway -config config.yaml -gencert`。将可信证书安装到客户端信任库后再登录。证书命令需要空的目标路径，续签时可使用新的文件名并修改配置。
 
-### 2.1 准备目录
+管理网段通过 `server.admin_cidrs` 独立授权。反向代理部署需填写该代理的来源 CIDR 并保留客户端请求的 Host，并配置代理覆盖 `X-Forwarded-For` 和 `X-Forwarded-Proto`，再由 TLS 提供管理入口。Web 与代理两侧看到的源 IP 决定员工粘性会话。部署在共享 NAT 后的客户端会共享分配。
 
-将 `gateway.exe` 与 `config.yaml` 放在同一目录，例如 `C:\gateway\`：
+混合代理的目的地址限制优先于管理员规则。需要让员工访问指定内部服务时，为其设置窄范围的 `proxy.direct_cidrs`。监控端的 mihomo HTTP 控制器由进程内接口取代。
 
-```
-C:\gateway\
-├── gateway.exe
-├── config.yaml
-└── data\          ← 首次运行自动创建（SQLite 库、内核缓存、日志、证书）
+## Windows 服务
+
+先完成配置、管理员初始化和前台验证。以管理员身份执行 `install.bat`，安装器使用配置的绝对路径，授予服务账户对数据和证书的所需访问权限，并按配置的端口与来源创建防火墙规则。服务以 LocalService 运行，安装结束时脚本检查 SCM 的运行状态。
+
+```powershell
+.\install.bat
+.\install.bat uninstall
 ```
 
-### 2.2 配置
+使用自定义配置路径时，通过 `gateway.exe -config "C:\gateway\custom.yaml" -install` 注册。升级正在运行的服务时，安排维护时段重启以加载新版。
 
-复制 `config.yaml.example` 为 `config.yaml`，至少修改：
+## Linux 和 macOS 服务
 
-```yaml
-proxy:
-    controller_secret: "换成强随机字符串" # 内核控制器密钥，仅本机使用
-
-admin:
-    initial_password: "换成强密码" # 仅首次启动创建初始管理员时生效
-```
-
-> ⚠️ 初始管理员只在 `admins` 表为空时创建一次。之后请在管理后台「管理员管理」中修改密码。
-
-### 2.3 安装为 Windows 服务（推荐）
-
-1. 右键 `install.bat` → **以管理员身份运行**
-2. 选择 `1` 安装服务：
-    - 自动放行防火墙入站端口 **80**（Web）与 **7890**（代理）
-    - 注册服务 `GatewayProxyService`（开机自启 + 崩溃自动重启）
-    - 立即启动服务
-3. 验证：`sc query GatewayProxyService` 状态应为 `RUNNING`
-
-> 服务的工作目录是 `gateway.exe` 所在目录，`config.yaml`、`data/` 均按该目录解析。
-
-### 2.4 前台运行（调试用）
-
-```bat
-cd C:\gateway
-gateway.exe -config config.yaml
-```
-
-Ctrl+C 优雅退出。前台模式便于观察日志，生产环境请使用服务模式。
-
-### 2.5 卸载
-
-```bat
-# 管理员运行 install.bat → 选择 2
-# 或直接：
-sc stop GatewayProxyService
-gateway.exe -uninstall
-```
-
-## 3. 端口规划
-
-| 端口 | 用途                         | 对外 | 说明                            |
-| ---- | ---------------------------- | ---- | ------------------------------- |
-| 80   | Web（员工端 + 管理端）       | ✅   | 员工浏览器访问 `http://网关IP/` |
-| 7890 | 代理端口（mixed http+socks） | ✅   | 员工系统代理指向 `网关IP:7890`  |
-| 9090 | mihomo 外部控制器            | ❌   | 仅本机 127.0.0.1，勿对外暴露    |
-
-> 若 80 被占用，可在 `config.yaml` 修改 `server.web_port`，防火墙脚本需同步修改。
-
-## 4. 防火墙
-
-`install.bat` 已自动放行 80/7890。手动命令：
-
-```bat
-netsh advfirewall firewall add rule name="Gateway-Web-80" dir=in action=allow protocol=TCP localport=80
-netsh advfirewall firewall add rule name="Gateway-Proxy-7890" dir=in action=allow protocol=TCP localport=7890
-```
-
-## 5. HTTPS（可选）
-
-1. 生成自签证书（有效期 10 年）：
-    ```bat
-    gateway.exe -gencert
-    ```
-    生成 `data/cert.pem` + `data/key.pem`。
-2. 修改 `config.yaml`：
-    ```yaml
-    server:
-        https_enabled: true
-    ```
-3. 重启服务。客户端首次访问需信任该证书（或浏览器确认安全例外）。
-
-> 内网信任域内也可将 `cert.pem` 导入客户机「受信任的根证书颁发机构」，消除告警。
-
-## 6. 日志
-
-- 服务模式：日志输出由 Windows 事件日志捕获，同时按 `config.yaml` 的 `log` 段保留在 `data/logs/`（默认 30 天）。
-- 前台模式：直接输出到控制台。
-- 管理后台「日志」页可在线查看审计日志（登录/操作/故障转移）。
-
-## 7. 数据与备份
-
-- `data/gateway.db` — SQLite 数据库（管理员、订阅、节点、会话、规则、审计日志、设置）
-- 备份：停止服务后复制整个 `data/` 目录，或使用 SQLite 在线备份。
-- 升级：直接替换 `gateway.exe` 后 `sc restart GatewayProxyService`，数据库自动迁移，配置与数据保留。
-
-## 8. 常见部署问题速查
-
-| 现象                                     | 处理                                                                           |
-| ---------------------------------------- | ------------------------------------------------------------------------------ |
-| 员工访问管理后台，登录显示「地址被拒绝」 | 确认 `server.listen` 为 `0.0.0.0` 且防火墙放行 80                              |
-| 员工设置代理后无法上网                   | 确认 7890 防火墙放行；`curl -x http://网关IP:7890 https://www.google.com` 测试 |
-| 服务启动失败（事件查看器）               | 检查 `config.yaml` 语法；端口是否被占；`data/` 是否可写                        |
-| 员工端显示「未检测到代理」               | 网关 IP 无法从客户端探测到出口 IP 时属正常，见用户手册「连通性检测」           |
-
-## 9. Linux / macOS 部署（可选）
-
-> 程序为 Go 单二进制，可在 Linux / macOS 上以前台方式运行。**Windows 服务安装/卸载（`-install` / `-uninstall`）仅支持 Windows**；Linux 下自启请使用 systemd，macOS 请使用 launchd。
-
-```bash
-# 交叉编译（Linux amd64 / macOS arm64 等）
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o gateway ./cmd/gateway
-CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o gateway ./cmd/gateway
-
-# 前台运行
-./gateway -config config.yaml
-```
-
-Linux systemd 服务示例：
+以专用低权限用户运行，用服务管理器指定程序和配置的绝对路径。Linux 配置示例根据实际安装路径调整。
 
 ```ini
-# /etc/systemd/system/gateway.service
-[Unit]
-Description=Egress Proxy Gateway
-After=network-online.target
-
 [Service]
-Type=simple
-WorkingDirectory=/opt/gateway
-ExecStart=/opt/gateway/gateway -config /opt/gateway/config.yaml
+User=egress-gateway
+ExecStart=/opt/egress-gateway/gateway -config /etc/egress-gateway/config.yaml
 Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
+TimeoutStopSec=30
 ```
 
-```bash
-sudo cp gateway config.yaml /opt/gateway/
-sudo systemctl daemon-reload
-sudo systemctl enable --now gateway
-```
+进程需要读取配置、证书、密钥，并能写入 `data_dir`。使用高位端口可避免授予进程额外的绑定能力。按员工和管理网段配置防火墙。
+
+## 升级和回退
+
+停服务后备份配置、SQLite 数据和证书。若在线备份 SQLite，使用 SQLite 备份接口以包含 WAL 中的数据。新版本会迁移旧数据库，建议保留升级前的备份用于回退。
+
+升级现有配置时，明确设置新增的监听地址、员工来源和管理网段。旧的控制器配置可以从 YAML 删除。曾使用内置口令的账号会在安全账号建好后停用。首次升级若只剩旧默认账号，先在本机运行 `-reset-admin`。订阅与节点凭据存储在 SQLite 中，请限制数据目录和备份访问。

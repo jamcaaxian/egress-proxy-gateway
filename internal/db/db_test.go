@@ -59,22 +59,29 @@ func TestSessionRoundTrip(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	defer store.Close()
-	if err := store.UpsertSession("10.0.0.5", 7, false); err != nil {
+	first := &Node{Name: "first", Server: "a.example.net", Port: 443, Protocol: "http", ParamsJSON: "{}"}
+	second := &Node{Name: "second", Server: "b.example.net", Port: 443, Protocol: "http", ParamsJSON: "{}"}
+	for _, node := range []*Node{first, second} {
+		if err := store.CreateNode(node); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.UpsertSession("10.0.0.5", first.ID, false); err != nil {
 		t.Fatalf("UpsertSession: %v", err)
 	}
 	s, err := store.GetSession("10.0.0.5")
 	if err != nil || s == nil {
 		t.Fatalf("GetSession: %v %v", s, err)
 	}
-	if s.NodeID != 7 {
-		t.Fatalf("NodeID 应为 7: %d", s.NodeID)
+	if s.NodeID != first.ID {
+		t.Fatalf("NodeID 不匹配: %d", s.NodeID)
 	}
 	// 切换计数
-	if err := store.UpsertSession("10.0.0.5", 8, true); err != nil {
+	if err := store.UpsertSession("10.0.0.5", second.ID, true); err != nil {
 		t.Fatalf("UpsertSession switch: %v", err)
 	}
 	s2, _ := store.GetSession("10.0.0.5")
-	if s2.NodeID != 8 || s2.SwitchCount != 1 {
+	if s2.NodeID != second.ID || s2.SwitchCount != 1 {
 		t.Fatalf("切换后 node=%d count=%d", s2.NodeID, s2.SwitchCount)
 	}
 }

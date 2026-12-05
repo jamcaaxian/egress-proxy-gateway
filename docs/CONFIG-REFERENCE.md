@@ -1,83 +1,33 @@
-# 内网代理聚合网关 · config.yaml 配置参考
+# config.yaml 配置参考
 
-> 所有字段均有默认值，`config.yaml` 缺失的字段自动回退默认。配置修改后需重启服务生效（规则类变更可在管理后台热重载）。
+完整字段与安全默认值见 [配置样例](../config.yaml.example)。程序拒绝未知的 YAML 字段，证书、密钥和数据目录的相对路径按配置文件所在目录解析。
 
-```yaml
-server:
-    listen: "0.0.0.0" # Web 监听地址；生产环境保持 0.0.0.0，调试可改 127.0.0.1
-    web_port: 80 # Web 端口（员工端 / 管理端共用）
-    https_enabled: false # 是否启用 HTTPS（需先 gateway.exe -gencert 或自备证书）
-    cert_file: "data/cert.pem"
-    key_file: "data/key.pem"
+| 字段 | 含义 |
+| --- | --- |
+| `server.listen`、`web_port` | Web 监听地址和端口。非回环监听需要 HTTPS。 |
+| `server.admin_cidrs` | 可以访问管理页和管理 API 的客户端来源网段。 |
+| `server.trusted_proxy_cidrs` | 可信即时反向代理的地址范围。该代理须覆盖传入的转发头。 |
+| `server.cert_names` | 本机证书另外包含的 DNS 名称或 IP。 |
+| `proxy.listen`、`port` | 混合代理监听地址和端口。 |
+| `proxy.client_cidrs` | 员工代理的来源地址范围。监听非回环地址时必填。 |
+| `proxy.public_address` | 网页和下载脚本显示的代理地址。通配监听时必填。 |
+| `proxy.direct_cidrs` | 允许通过网关直连的内部目的网段。 |
+| `proxy.allow_udp` | 开放 SOCKS5 UDP。数据报须来自有活动 SOCKS5 控制连接的客户端。 |
+| `proxy.username`、`password` | 可选的代理身份验证。密码也可由 `EGRESS_GATEWAY_PROXY_PASSWORD` 提供。 |
+| `outbound.private_cidrs` | 允许服务端访问的可信私网订阅、上游节点或探测目标地址。 |
+| `outbound.subscription_hosts` | 可选的精确订阅主机白名单，每次重定向也须符合该白名单。 |
+| `outbound.allow_http` | 允许明文的订阅和探测地址。HTTPS 请求保持 HTTPS。 |
+| `session.admin_expire_hours` | 管理员会话期限，范围 1 到 24 小时。 |
+| `session.expire_hours` | 员工粘性会话的空闲有效期。 |
 
-proxy:
-    port: 7890 # 代理内核监听端口（员工系统代理指向 网关IP:此端口）
-    controller_addr: "127.0.0.1:9090" # 内核外部控制器地址（仅本机，勿对外）
-    controller_secret: "change-me" # 控制器密钥，生产环境务必更换
+## 健康检查与分配
 
-data_dir: "data" # 数据目录（SQLite、内核缓存、日志、证书）
+`health.health_url` 是经上游节点访问的健康检查目标。默认 URL 期望收到 HTTP 204，自定义目标需要成功的 HTTP 状态。出口探测单独运行，其失败不会把节点判为离线。手动测速在后台调度，结果随节点状态刷新。
 
-admin:
-    initial_username: "admin" # 首次启动创建初始管理员（admins 表为空时）
-    initial_password: "admin123" # 初始密码，登录后请立即修改
+评分使用节点权重、候选池的最大延迟，以及活跃连接与员工分配共同计算的负载。没有可用节点时，`GLOBAL` 和 `REJECT` 拒绝请求，`DIRECT` 明确启用允许范围内的直连。
 
-balancer:
-    alpha: 0.40 # 评分权重 α（带宽权重项，越大越偏向高带宽节点）
-    beta: 0.35 # 评分权重 β（延迟惩罚项，越大越惩罚高延迟）
-    gamma: 0.25 # 评分权重 γ（连接数惩罚项，越大越均衡负载）
-    switch_cooldown_seconds: 30 # 员工手动切换节点冷却（秒）
+## 更改生效时机
 
-health:
-    interval_seconds: 10 # 健康检查/出口探测周期（秒）
-    timeout_seconds: 5 # 探测超时（秒）
-    fail_threshold: 3 # 连续失败剔除阈值（次）
-    health_url: "http://www.gstatic.com/generate_204" # 健康检查目标，与内核 url-test 对齐
-    probe_targets: # 出口 IP 探测目标（多目标轮换，返回纯 IP 或 JSON）
-        - "https://api.ipify.org?format=json"
-        - "https://ifconfig.me/ip"
-        - "https://ipinfo.io/ip"
-    test_targets: # 员工端「连通性测试」目标
-        - "https://www.google.com"
-        - "https://github.com"
-        - "https://www.youtube.com"
+系统设置页面的有效变更会保存并生效。调度器在下一次执行时使用新配置的间隔。订阅自身的自动更新档位为 0 时跟随全局间隔。
 
-subscription:
-    auto_update_minutes: 360 # 订阅自动更新间隔（分钟）
-
-session:
-    expire_hours: 24 # 会话过期回收（小时）
-
-log:
-    level: "info" # 日志级别：debug / info / warn / error
-    retention_days: 30 # 日志保留天数
-```
-
-## 关键字段说明
-
-### balancer 权重（α/β/γ）
-
-评分公式：`score = α·weight − β·lat_norm − γ·conn_norm`
-
-- `weight` 来自节点带宽权重（订阅节点通常为 1）
-- `lat_norm` = 延迟 / 最大延迟（归一化 0~1）
-- `conn_norm` = 当前连接数 / 最大连接数（归一化 0~1）
-- 三者之和必须为 1（默认 0.40/0.35/0.25）
-- 调大 α：更激进选择高带宽节点；调大 β：更优先低延迟；调大 γ：更均衡负载
-
-### health_url 选择
-
-- 必须能被所有候选节点访问，否则节点会被误判离线。
-- 默认 `http://www.gstatic.com/generate_204`（Google 边缘节点，全球普遍可达）。
-- 若某些订阅节点在该目标不可达，可换 `http://www.apple.com` 等其它通用目标。
-
-### controller_secret
-
-- 保护内核外部控制器（127.0.0.1:9090）的访问密钥。
-- 仅本机进程使用，但建议更换默认值，避免本机其它进程探测。
-
-## 修改生效方式
-
-| 字段类别                                                         | 生效方式                                            |
-| ---------------------------------------------------------------- | --------------------------------------------------- |
-| server / proxy / data_dir / admin / subscription / session / log | 修改后**重启服务**                                  |
-| balancer / health / 规则                                         | 可在管理后台「系统设置 / 规则管理」在线修改并热重载 |
+修改监听地址、TLS、文件路径、网络访问范围或管理员会话期限后重启服务。首次启动或执行 `-reset-admin` 时可以用 `EGRESS_GATEWAY_ADMIN_PASSWORD` 提供初始化密码。旧版数据库里的普通系统设置会覆盖 YAML 默认值。

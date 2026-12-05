@@ -4,6 +4,7 @@ package db
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -28,6 +29,7 @@ const (
 type Admin struct {
 	ID           int64     `json:"id"`
 	Username     string    `json:"username"`
+	AuthVersion  int64     `json:"-"`
 	PasswordHash string    `json:"-"`
 	Role         string    `json:"role"`
 	Enabled      bool      `json:"enabled"`
@@ -63,6 +65,7 @@ type Node struct {
 	ExitIP         string     `json:"exitIp"`
 	FailCount      int        `json:"failCount"`
 	Source         NodeSource `json:"source"`
+	RemoteKey      string     `json:"-"`
 	SubscriptionID *int64     `json:"subscriptionId"`
 	Remark         string     `json:"remark"`
 	LastCheckAt    time.Time  `json:"lastCheckAt"`
@@ -106,3 +109,12 @@ type Settings struct {
 
 // now 统一时间源（便于测试注入）
 var now = time.Now
+
+func ReservedNodeName(name string) bool {
+	switch strings.ToUpper(name) {
+	case "DIRECT", "REJECT", "REJECT-DROP", "GLOBAL", "COMPATIBLE", "PASS", "PASS-RULE", "EGRESS-GATEWAY":
+		return true
+	default:
+		return false
+	}
+}

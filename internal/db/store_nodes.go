@@ -12,18 +12,19 @@ func scanNode(row interface{ Scan(...any) error }) (*Node, error) {
 	var n Node
 	var enabled, maintain int
 	var subID sql.NullInt64
-	var lastCheck, createdAt, updatedAt string
+	var lastCheck sql.NullString
+	var createdAt, updatedAt string
 	err := row.Scan(
 		&n.ID, &n.Name, &n.Server, &n.Port, &n.Protocol, &n.ParamsJSON,
 		&n.Weight, &enabled, &maintain, &n.Status, &n.LatencyMS, &n.ExitIP,
-		&n.FailCount, &n.Source, &subID, &n.Remark, &lastCheck, &createdAt, &updatedAt,
+		&n.FailCount, &n.Source, &subID, &n.RemoteKey, &n.Remark, &lastCheck, &createdAt, &updatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
 	n.Enabled = enabled == 1
 	n.Maintain = maintain == 1
-	n.LastCheckAt = parseTime(lastCheck)
+	n.LastCheckAt = parseTime(lastCheck.String)
 	n.CreatedAt = parseTime(createdAt)
 	n.UpdatedAt = parseTime(updatedAt)
 	if subID.Valid {
@@ -34,7 +35,7 @@ func scanNode(row interface{ Scan(...any) error }) (*Node, error) {
 }
 
 const nodeCols = `id, name, server, port, protocol, params_json, weight, enabled, maintain,
-	status, latency_ms, exit_ip, fail_count, source, subscription_id, remark, last_check_at, created_at, updated_at`
+	status, latency_ms, exit_ip, fail_count, source, subscription_id, remote_key, remark, last_check_at, created_at, updated_at`
 
 // CreateNode 新增节点
 func (s *Store) CreateNode(n *Node) error {
@@ -42,12 +43,12 @@ func (s *Store) CreateNode(n *Node) error {
 		nowT := now()
 		res, err := tx.Exec(`INSERT INTO nodes
 			(name, server, port, protocol, params_json, weight, enabled, maintain, status,
-			 latency_ms, exit_ip, fail_count, source, subscription_id, remark, last_check_at, created_at, updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			 latency_ms, exit_ip, fail_count, source, subscription_id, remote_key, remark, last_check_at, created_at, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			n.Name, n.Server, n.Port, n.Protocol, n.ParamsJSON, n.Weight,
 			boolToInt(n.Enabled), boolToInt(n.Maintain), n.Status,
-			n.LatencyMS, n.ExitIP, n.FailCount, n.Source, n.SubscriptionID,
-			n.Remark, formatTime(nowT), formatTime(nowT), formatTime(nowT))
+			n.LatencyMS, n.ExitIP, n.FailCount, n.Source, n.SubscriptionID, n.RemoteKey,
+			n.Remark, nil, formatTime(nowT), formatTime(nowT))
 		if err != nil {
 			return err
 		}
@@ -143,10 +144,10 @@ func (s *Store) FindNodeByEndpoint(server string, port int, protocol string) (*N
 func (s *Store) UpdateNode(n *Node) error {
 	return s.Exec(func(tx *sql.Tx) error {
 		_, err := tx.Exec(`UPDATE nodes SET
-			name=?, server=?, port=?, protocol=?, params_json=?, weight=?, enabled=?, maintain=?, remark=?, updated_at=?
+			name=?, server=?, port=?, protocol=?, params_json=?, weight=?, enabled=?, maintain=?, remark=?, subscription_id=?, remote_key=?, updated_at=?
 			WHERE id=?`,
 			n.Name, n.Server, n.Port, n.Protocol, n.ParamsJSON, n.Weight,
-			boolToInt(n.Enabled), boolToInt(n.Maintain), n.Remark, formatTime(now()), n.ID)
+			boolToInt(n.Enabled), boolToInt(n.Maintain), n.Remark, n.SubscriptionID, n.RemoteKey, formatTime(now()), n.ID)
 		return err
 	})
 }
@@ -157,6 +158,13 @@ func (s *Store) UpdateNodeHealth(id int64, status NodeStatus, latencyMS int, exi
 		_, err := tx.Exec(`UPDATE nodes SET status=?, latency_ms=?, exit_ip=?, fail_count=?, last_check_at=?, updated_at=?
 			WHERE id=?`,
 			status, latencyMS, exitIP, failCount, formatTime(now()), formatTime(now()), id)
+		return err
+	})
+}
+
+func (s *Store) UpdateNodeExitIP(id int64, exitIP string) error {
+	return s.Exec(func(tx *sql.Tx) error {
+		_, err := tx.Exec("UPDATE nodes SET exit_ip=? WHERE id=?", exitIP, id)
 		return err
 	})
 }

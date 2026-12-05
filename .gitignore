@@ -30,3 +30,5 @@ Thumbs.db
 # IDE
 .idea/
 .vscode/
+
+web/*.tsbuildinfo

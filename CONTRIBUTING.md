@@ -20,8 +20,8 @@
 
 | 工具 | 版本要求 | 安装（Windows）                    |
 | ---- | -------- | ---------------------------------- |
-| Go   | ≥ 1.22   | `winget install GoLang.Go`         |
-| Node | ≥ 18     | `winget install OpenJS.NodeJS.LTS` |
+| Go   | 1.27.4   | `winget install GoLang.Go`         |
+| Node | ≥ 22.12     | `winget install OpenJS.NodeJS.LTS` |
 | Git  | 任意     | `winget install Git.Git`           |
 
 快速自检：
@@ -35,7 +35,7 @@ CGO_ENABLED=0 go build ./...
 
 - 后端导出类型与 API 响应一一对应；前端类型定义与 API 响应一一对应（见 `docs/PRD.md`）。
 - **锁定 mihomo 版本**：内核升级必须回归测试（历史上有跨版本回归先例）。
-- 热重载走进程内 `executor.ApplyConfig(cfg, force=false)`，**禁止**依赖 HTTP `PUT/PATCH /configs`（embedMode 下被禁用）。
+- 配置变更在 SQLite 事务中验证，提交后发布新的路由状态。mihomo 混合代理与适配器在进程中运行。
 - 员工端 API 不得下发节点地址与协议参数（安全边界）。
 - 界面语言为**中文**。
 
@@ -74,7 +74,7 @@ CGO_ENABLED=0 go build ./...
 ## 测试
 
 - 后端：`go test ./...`（balancer / db / proxyuri / app 等已有测试，新增逻辑请尽量补充）。
-- 压测：`powershell -File scripts/stress-test.ps1`（250 并发快速验证）。
+- 压测：`powershell -File scripts/stress-test.ps1`（本机代理固定测试上游的基准）。
 
 ## 文档
 

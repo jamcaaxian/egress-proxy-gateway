@@ -1,670 +1,545 @@
 package api
 
 import (
+	"bytes"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/adminauth"
 	"github.com/jamcaaxian/egress-proxy-gateway/internal/app"
 	"github.com/jamcaaxian/egress-proxy-gateway/internal/db"
-
-	"golang.org/x/crypto/bcrypt"
 )
 
-// ============ 登录与会话（FR-ADM-01） ============
-
-type loginReq struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
-}
-
-func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	var req loginReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, "请求体非法")
-		return
-	}
-	admin, err := s.svc.Store().GetAdminByUsername(req.Username)
-	if err != nil || admin == nil || !admin.Enabled {
-		writeErr(w, http.StatusUnauthorized, "用户名或密码错误")
-		return
-	}
-	if bcrypt.CompareHashAndPassword([]byte(admin.PasswordHash), []byte(req.Password)) != nil {
-		writeErr(w, http.StatusUnauthorized, "用户名或密码错误")
-		return
-	}
-	token := s.sessions.create(admin.ID, 8*time.Hour)
-	http.SetCookie(w, &http.Cookie{
-		Name:     "gw_session",
-		Value:    token,
-		Path:     "/",
-		HttpOnly: true,
-		MaxAge:   8 * 3600,
-	})
-	s.svc.Audit().Info(admin.Username, "admin_login", "管理员登录")
-	writeJSON(w, http.StatusOK, map[string]any{"admin": adminView(admin)})
-}
-
-func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie("gw_session"); err == nil {
-		s.sessions.revoke(c.Value)
-	}
-	http.SetCookie(w, &http.Cookie{Name: "gw_session", Value: "", Path: "/", MaxAge: -1})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
-	admin := s.currentAdmin(r)
-	if admin == nil {
-		writeErr(w, http.StatusUnauthorized, "未登录")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"admin": adminView(admin)})
-}
-
-func adminView(a *db.Admin) map[string]any {
-	return map[string]any{"id": a.ID, "username": a.Username, "role": a.Role}
-}
-
-// ============ 概览统计（FR-ADM-02） ============
-
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
-	store := s.svc.Store()
-	nodes, _ := store.ListNodes("")
-	nodeCount, onlineCount, downCount, maintainCount := 0, 0, 0, 0
-	for _, n := range nodes {
-		nodeCount++
-		if n.Status == db.NodeOnline && n.Enabled {
-			onlineCount++
-		}
-		if n.Status == db.NodeDown && n.Enabled {
-			downCount++
-		}
-		if n.Maintain {
-			maintainCount++
+	nodes, nodeErrors := s.svc.NodeStates()
+	online, down, maintain := 0, 0, 0
+	for _, node := range nodes {
+		switch {
+		case node.Maintain:
+			maintain++
+		case node.Enabled && nodeErrors[node.ID] != "":
+			down++
+		case node.Enabled && node.Status == db.NodeOnline:
+			online++
+		case node.Enabled && node.Status == db.NodeDown:
+			down++
 		}
 	}
-	sess, _ := store.ListSessions()
-	snap := s.svc.Kernel().Snapshot()
-	up, down := s.svc.Kernel().TrafficTotal()
-
+	m := s.svc.Metrics()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"nodeCount":      nodeCount,
-		"onlineNodes":    onlineCount,
-		"downNodes":      downCount,
-		"maintainNodes":  maintainCount,
-		"activeSessions": len(sess),
-		"connections":    len(snap.Connections),
-		"traffic": map[string]any{
-			"uploadTotal":   snap.UploadTotal,
-			"downloadTotal": snap.DownloadTotal,
-			"upRate":        up,
-			"downRate":      down,
-		},
+		"nodeCount": len(nodes), "onlineNodes": online, "downNodes": down, "maintainNodes": maintain,
+		"activeSessions": s.svc.SessionCount(), "connections": len(m.Connections), "ready": s.svc.Ready(), "connectionCounts": m.Counts,
+		"traffic": map[string]int64{"uploadTotal": m.UploadTotal, "downloadTotal": m.DownloadTotal, "upRate": m.UpPerSecond, "downRate": m.DownPerSecond},
 	})
 }
-
-// ============ 订阅管理（FR-ADM-03） ============
 
 func (s *Server) handleListSubscriptions(w http.ResponseWriter, r *http.Request) {
 	subs, err := s.svc.Store().ListSubscriptions()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "查询订阅失败")
+		writeErr(w, http.StatusServiceUnavailable, "订阅暂时不可用")
+		return
+	}
+	counts, err := s.svc.Store().SubscriptionNodeCounts()
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "订阅节点暂时不可用")
 		return
 	}
 	out := make([]map[string]any, 0, len(subs))
 	for _, sub := range subs {
-		nodes, _ := s.svc.Store().ListNodesBySubscription(sub.ID)
-		out = append(out, map[string]any{
-			"id":                sub.ID,
-			"name":              sub.Name,
-			"url":               sub.URL,
-			"format":            sub.Format,
-			"enabled":           sub.Enabled,
-			"autoUpdateMinutes": sub.AutoUpdateMinute,
-			"lastUpdateAt":      sub.LastUpdateAt,
-			"nodeCount":         len(nodes),
-		})
+		var lastUpdate *time.Time
+		if !sub.LastUpdateAt.IsZero() {
+			lastUpdate = &sub.LastUpdateAt
+		}
+		var host string
+		if u, err := url.Parse(sub.URL); err == nil {
+			host = u.Hostname()
+		}
+		out = append(out, map[string]any{"id": sub.ID, "name": sub.Name, "host": host, "format": sub.Format, "enabled": sub.Enabled,
+			"autoUpdateMinutes": sub.AutoUpdateMinute, "lastUpdateAt": lastUpdate, "nodeCount": counts[sub.ID]})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Name             string `json:"name"`
-		URL              string `json:"url"`
-		Format           string `json:"format"`
-		Enabled          bool   `json:"enabled"`
-		AutoUpdateMinute int    `json:"autoUpdateMinutes"`
+	var input struct {
+		Name              string `json:"name"`
+		URL               string `json:"url"`
+		Format            string `json:"format"`
+		Enabled           *bool  `json:"enabled"`
+		AutoUpdateMinutes int    `json:"autoUpdateMinutes"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.URL == "" {
-		writeErr(w, http.StatusBadRequest, "参数非法")
+	if !readJSON(w, r, &input) {
 		return
 	}
-	sub := &db.Subscription{
-		Name:             req.Name,
-		URL:              req.URL,
-		Format:           req.Format,
-		Enabled:          true,
-		AutoUpdateMinute: req.AutoUpdateMinute,
-	}
+	sub := &db.Subscription{Name: strings.TrimSpace(input.Name), URL: strings.TrimSpace(input.URL), Format: input.Format,
+		Enabled: input.Enabled == nil || *input.Enabled, AutoUpdateMinute: input.AutoUpdateMinutes}
 	if sub.Name == "" {
-		sub.Name = "订阅-" + strconv.FormatInt(time.Now().Unix(), 10)
+		sub.Name = "订阅-" + time.Now().Format("20060102-150405")
 	}
 	if sub.Format == "" {
-		sub.Format = "clash"
+		sub.Format = "auto"
 	}
-	if sub.AutoUpdateMinute == 0 {
-		sub.AutoUpdateMinute = 360
+	if err := s.svc.ValidateSubscription(sub); err != nil {
+		appError(w, err)
+		return
 	}
 	if err := s.svc.Store().CreateSubscription(sub); err != nil {
 		writeErr(w, http.StatusInternalServerError, "创建订阅失败")
 		return
 	}
-	s.svc.Audit().Info(s.currentAdmin(r).Username, "subscription_add", "新增订阅 "+sub.Name)
-	writeJSON(w, http.StatusOK, map[string]any{"id": sub.ID})
+	s.svc.Audit().Info(currentAdmin(r).Username, "subscription_add", "新增订阅 "+sub.Name)
+	writeJSON(w, http.StatusCreated, map[string]int64{"id": sub.ID})
 }
 
 func (s *Server) handleUpdateSubscription(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	id, ok := idValue(w, r)
+	if !ok {
+		return
+	}
+	var input struct {
+		Name              *string `json:"name"`
+		URL               *string `json:"url"`
+		Format            *string `json:"format"`
+		Enabled           *bool   `json:"enabled"`
+		AutoUpdateMinutes *int    `json:"autoUpdateMinutes"`
+	}
+	if !readJSON(w, r, &input) {
+		return
+	}
+	err := s.svc.UpdateSubscription(r.Context(), id, currentAdmin(r).Username, func(sub *db.Subscription) {
+		if input.Name != nil {
+			sub.Name = strings.TrimSpace(*input.Name)
+		}
+		if input.URL != nil {
+			sub.URL = strings.TrimSpace(*input.URL)
+			sub.LastUpdateAt = time.Time{}
+		}
+		if input.Format != nil && sub.Format != *input.Format {
+			sub.Format = *input.Format
+			sub.LastUpdateAt = time.Time{}
+		}
+		if input.Enabled != nil {
+			sub.Enabled = *input.Enabled
+		}
+		if input.AutoUpdateMinutes != nil {
+			sub.AutoUpdateMinute = *input.AutoUpdateMinutes
+		}
+	})
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "ID 非法")
+		appError(w, err)
 		return
 	}
-	sub, err := s.svc.Store().GetSubscription(id)
-	if err != nil || sub == nil {
-		writeErr(w, http.StatusNotFound, "订阅不存在")
-		return
-	}
-	var req struct {
-		Name             *string `json:"name"`
-		URL              *string `json:"url"`
-		Enabled          *bool   `json:"enabled"`
-		AutoUpdateMinute *int    `json:"autoUpdateMinutes"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, "参数非法")
-		return
-	}
-	if req.Name != nil {
-		sub.Name = *req.Name
-	}
-	if req.URL != nil {
-		sub.URL = *req.URL
-	}
-	if req.Enabled != nil {
-		sub.Enabled = *req.Enabled
-	}
-	if req.AutoUpdateMinute != nil {
-		sub.AutoUpdateMinute = *req.AutoUpdateMinute
-	}
-	if err := s.svc.Store().UpdateSubscription(sub); err != nil {
-		writeErr(w, http.StatusInternalServerError, "更新订阅失败")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleDeleteSubscription(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "ID 非法")
+	id, ok := idValue(w, r)
+	if !ok {
 		return
 	}
-	// 先迁移该订阅下节点的员工，再删除节点与订阅
-	nodes, _ := s.svc.Store().ListNodesBySubscription(id)
-	for _, n := range nodes {
-		_ = s.svc.Store().DeleteNode(n.ID)
-	}
-	if err := s.svc.Store().DeleteSubscription(id); err != nil {
-		writeErr(w, http.StatusInternalServerError, "删除订阅失败")
+	if err := s.svc.DeleteSubscription(r.Context(), id, currentAdmin(r).Username); err != nil {
+		appError(w, err)
 		return
 	}
-	s.svc.ScheduleRebuild()
-	s.svc.Audit().Info(s.currentAdmin(r).Username, "subscription_delete", fmt.Sprintf("删除订阅 #%d", id))
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleUpdateSubscriptionNow(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	id, ok := idValue(w, r)
+	if !ok {
+		return
+	}
+	result, err := s.svc.ImportSubscription(r.Context(), id, currentAdmin(r).Username)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "ID 非法")
+		appError(w, err)
 		return
 	}
-	sub, err := s.svc.Store().GetSubscription(id)
-	if err != nil || sub == nil {
-		writeErr(w, http.StatusNotFound, "订阅不存在")
-		return
-	}
-	added, err := s.svc.ImportSubscription(sub)
-	if err != nil {
-		s.svc.Audit().Fail(s.currentAdmin(r).Username, "subscription_update", err.Error())
-		writeErr(w, http.StatusBadGateway, "更新失败: "+err.Error())
-		return
-	}
-	s.svc.Audit().Info(s.currentAdmin(r).Username, "subscription_update", fmt.Sprintf("订阅 %s 更新完成，新增 %d 节点", sub.Name, added))
-	writeJSON(w, http.StatusOK, map[string]any{"added": added})
+	writeJSON(w, http.StatusOK, result)
 }
 
-// ============ 节点管理（FR-ADM-04） ============
-
 func (s *Server) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
-	nodes, err := s.svc.Store().ListNodes("")
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "查询节点失败")
-		return
-	}
-	conns := s.svc.ConnCounts()
+	nodes, nodeErrors := s.svc.NodeStates()
+	counts := s.svc.Metrics().Counts
 	out := make([]map[string]any, 0, len(nodes))
 	for _, n := range nodes {
+		var checked *time.Time
+		if !n.LastCheckAt.IsZero() {
+			checked = &n.LastCheckAt
+		}
 		out = append(out, map[string]any{
-			"id":              n.ID,
-			"name":            n.Name,
-			"server":          n.Server,
-			"port":            n.Port,
-			"protocol":        n.Protocol,
-			"weight":          n.Weight,
-			"enabled":         n.Enabled,
-			"maintain":        n.Maintain,
-			"status":          string(n.Status),
-			"latencyMs":       n.LatencyMS,
-			"exitIp":          n.ExitIP,
-			"failCount":       n.FailCount,
-			"source":          string(n.Source),
-			"remark":          n.Remark,
-			"connectionCount": conns[n.ID],
-			"lastCheckAt":     n.LastCheckAt,
+			"id": n.ID, "name": n.Name, "server": n.Server, "port": n.Port, "protocol": n.Protocol, "weight": n.Weight,
+			"enabled": n.Enabled, "maintain": n.Maintain, "status": n.Status, "latencyMs": n.LatencyMS, "exitIp": n.ExitIP,
+			"failCount": n.FailCount, "source": n.Source, "remark": n.Remark, "configError": nodeErrors[n.ID], "connectionCount": counts[n.Name], "lastCheckAt": checked,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
-	var req struct {
+	var input struct {
 		Name     string         `json:"name"`
 		Server   string         `json:"server"`
 		Port     int            `json:"port"`
 		Protocol string         `json:"protocol"`
 		Params   map[string]any `json:"params"`
-		Weight   float64        `json:"weight"`
+		Weight   *float64       `json:"weight"`
 		Remark   string         `json:"remark"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Server == "" || req.Port <= 0 {
-		writeErr(w, http.StatusBadRequest, "参数非法")
+	if !readJSON(w, r, &input) {
 		return
 	}
-	if req.Protocol == "" {
-		req.Protocol = "ss"
+	weight := 1.0
+	if input.Weight != nil {
+		weight = *input.Weight
 	}
-	if req.Name == "" {
-		req.Name = fmt.Sprintf("%s-%d", req.Server, req.Port)
+	name := strings.TrimSpace(input.Name)
+	if name == "" {
+		name = fmt.Sprintf("%s-%d", input.Server, input.Port)
 	}
-	params := map[string]any{}
-	for k, v := range req.Params {
-		params[k] = v
-	}
-	params["server"] = req.Server
-	params["port"] = req.Port
-	raw, _ := json.Marshal(params)
-	node := &db.Node{
-		Name:       req.Name,
-		Server:     req.Server,
-		Port:       req.Port,
-		Protocol:   req.Protocol,
-		ParamsJSON: string(raw),
-		Weight:     req.Weight,
-		Enabled:    true,
-		Status:     db.NodeProbing,
-		Source:     db.SourceManual,
-		Remark:     req.Remark,
-	}
-	if node.Weight <= 0 {
-		node.Weight = 1.0
-	}
-	if err := s.svc.AddNode(node); err != nil {
-		writeErr(w, http.StatusInternalServerError, "添加节点失败: "+err.Error())
+	raw, err := json.Marshal(input.Params)
+	if err != nil {
+		appError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": node.ID})
+	node := &db.Node{Name: name, Server: input.Server, Port: input.Port, Protocol: input.Protocol, ParamsJSON: string(raw),
+		Weight: weight, Enabled: true, Status: db.NodeProbing, Source: db.SourceManual, Remark: input.Remark}
+	if err := s.svc.AddNode(r.Context(), node, currentAdmin(r).Username); err != nil {
+		appError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]int64{"id": node.ID})
 }
 
 func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	id, ok := idValue(w, r)
+	if !ok {
+		return
+	}
+	var input struct {
+		Name     *string        `json:"name"`
+		Server   *string        `json:"server"`
+		Port     *int           `json:"port"`
+		Protocol *string        `json:"protocol"`
+		Weight   *float64       `json:"weight"`
+		Remark   *string        `json:"remark"`
+		Enabled  *bool          `json:"enabled"`
+		Maintain *bool          `json:"maintain"`
+		Params   map[string]any `json:"params"`
+	}
+	if !readJSON(w, r, &input) {
+		return
+	}
+	err := s.svc.UpdateNode(r.Context(), id, currentAdmin(r).Username, func(n *db.Node) error {
+		if n.Source == db.SourceSubscription && (input.Server != nil || input.Port != nil || input.Protocol != nil || input.Params != nil) {
+			return errors.New("订阅节点的连接参数由订阅源提供")
+		}
+		if input.Name != nil {
+			n.Name = *input.Name
+		}
+		if input.Server != nil {
+			n.Server = *input.Server
+		}
+		if input.Port != nil {
+			n.Port = *input.Port
+		}
+		if input.Weight != nil {
+			n.Weight = *input.Weight
+		}
+		if input.Remark != nil {
+			n.Remark = *input.Remark
+		}
+		if input.Enabled != nil {
+			n.Enabled = *input.Enabled
+		}
+		if input.Maintain != nil {
+			n.Maintain = *input.Maintain
+		}
+		protocolChange := input.Protocol != nil && *input.Protocol != n.Protocol
+		if input.Protocol != nil {
+			n.Protocol = *input.Protocol
+		}
+		if input.Params != nil || protocolChange {
+			params := map[string]any{}
+			if !protocolChange {
+				existing, err := db.NodeParams(n)
+				if err != nil {
+					// A replacement can also repair a legacy invalid node.
+					existing = nil
+				}
+				for k, v := range existing {
+					params[k] = v
+				}
+			}
+			for k, v := range input.Params {
+				if v == nil {
+					delete(params, k)
+				} else {
+					params[k] = v
+				}
+			}
+			raw, err := json.Marshal(params)
+			if err != nil {
+				return err
+			}
+			n.ParamsJSON = string(raw)
+		}
+		return nil
+	})
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "ID 非法")
+		appError(w, err)
 		return
 	}
-	node, err := s.svc.Store().GetNode(id)
-	if err != nil || node == nil {
-		writeErr(w, http.StatusNotFound, "节点不存在")
-		return
-	}
-	var req struct {
-		Name     *string         `json:"name"`
-		Weight   *float64        `json:"weight"`
-		Remark   *string         `json:"remark"`
-		Enabled  *bool           `json:"enabled"`
-		Maintain *bool           `json:"maintain"`
-		Params   *map[string]any `json:"params"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, "参数非法")
-		return
-	}
-	if req.Name != nil {
-		node.Name = *req.Name
-	}
-	if req.Weight != nil {
-		node.Weight = *req.Weight
-	}
-	if req.Remark != nil {
-		node.Remark = *req.Remark
-	}
-	if req.Enabled != nil {
-		node.Enabled = *req.Enabled
-	}
-	if req.Maintain != nil {
-		node.Maintain = *req.Maintain
-	}
-	if req.Params != nil {
-		params := *req.Params
-		params["server"] = node.Server
-		params["port"] = node.Port
-		raw, _ := json.Marshal(params)
-		node.ParamsJSON = string(raw)
-	}
-	if err := s.svc.UpdateNode(node); err != nil {
-		writeErr(w, http.StatusInternalServerError, "更新节点失败: "+err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "ID 非法")
+	id, ok := idValue(w, r)
+	if !ok {
 		return
 	}
-	if err := s.svc.DeleteNode(id); err != nil {
-		writeErr(w, http.StatusNotFound, err.Error())
+	if err := s.svc.DeleteNode(r.Context(), id, currentAdmin(r).Username); err != nil {
+		appError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-// handleSpeedTest 手动触发一轮全节点测速（健康检查 + 延迟/出口 IP 刷新）
 func (s *Server) handleSpeedTest(w http.ResponseWriter, r *http.Request) {
-	s.svc.RunHealthCheck(r.Context())
-	s.svc.Audit().Info(s.currentAdmin(r).Username, "node_speedtest", "手动触发全节点测速")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.svc.RequestHealthCheck(currentAdmin(r).Username)
+	writeJSON(w, http.StatusAccepted, map[string]bool{"queued": true})
 }
-
-// ============ 连接监控（FR-ADM-05） ============
 
 func (s *Server) handleConnections(w http.ResponseWriter, r *http.Request) {
-	filterIP := r.URL.Query().Get("ip")
-	filterNode := r.URL.Query().Get("node_id")
-
-	snap := s.svc.Kernel().Snapshot()
-	// 源 IP → 节点名
-	nodeOf := map[string]string{}
-	sess, _ := s.svc.Store().ListSessions()
-	for _, ss := range sess {
-		if n, err := s.svc.Store().GetNode(ss.NodeID); err == nil && n != nil {
-			nodeOf[ss.ClientIP] = n.Name
+	ip := strings.TrimSpace(r.URL.Query().Get("ip"))
+	if ip != "" {
+		addr, err := netip.ParseAddr(ip)
+		if err != nil || addr.Zone() != "" {
+			writeErr(w, http.StatusBadRequest, "源 IP 无效")
+			return
 		}
+		ip = addr.Unmap().String()
 	}
-
-	now := time.Now()
-	s.rateMu.Lock()
-	defer s.rateMu.Unlock()
-
-	out := make([]map[string]any, 0)
-	for _, c := range snap.Connections {
-		if filterIP != "" && c.SourceIP != filterIP {
-			continue
-		}
-		nodeName := nodeOf[c.SourceIP]
-		if filterNode != "" && nodeName != filterNode {
-			continue
-		}
-		// 速率（相对上次轮询）
-		var upRate, downRate int64
-		if prev, ok := s.connPrev[c.ID]; ok {
-			dt := now.Sub(prev.t).Seconds()
-			if dt > 0 {
-				upRate = int64(float64(c.Upload-prev.up) / dt)
-				downRate = int64(float64(c.Download-prev.down) / dt)
-			}
-		}
-		s.connPrev[c.ID] = connPoint{t: now, up: c.Upload, down: c.Download}
-		out = append(out, map[string]any{
-			"id":          c.ID,
-			"sourceIP":    c.SourceIP,
-			"destHost":    c.DestHost,
-			"destPort":    c.DestPort,
-			"node":        nodeName,
-			"duration":    formatDuration(now.Sub(c.Start)),
-			"upload":      c.Upload,
-			"download":    c.Download,
-			"upRate":      upRate,
-			"downRate":    downRate,
-			"rule":        c.Rule,
-			"rulePayload": c.RulePayload,
-		})
+	node := r.URL.Query().Get("node_id")
+	type connRow struct {
+		app.Connection
+		Duration string `json:"duration"`
 	}
-	// 清理已断开的连接缓存
-	if len(s.connPrev) > len(snap.Connections)*2 {
-		live := map[string]bool{}
-		for _, c := range snap.Connections {
-			live[c.ID] = true
-		}
-		for id := range s.connPrev {
-			if !live[id] {
-				delete(s.connPrev, id)
-			}
+	out := make([]connRow, 0)
+	for _, c := range s.svc.Metrics().Connections {
+		if (ip == "" || ip == c.SourceIP) && (node == "" || node == c.Node) {
+			out = append(out, connRow{c, formatDuration(time.Since(c.Start))})
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// ============ 手动干预（FR-ADM-06） ============
-
 func (s *Server) handleAdminSwitch(w http.ResponseWriter, r *http.Request) {
-	ip := r.PathValue("ip")
-	var req struct {
+	ip, err := netip.ParseAddr(r.PathValue("ip"))
+	if err != nil || ip.Zone() != "" {
+		writeErr(w, http.StatusBadRequest, "源 IP 无效")
+		return
+	}
+	var input struct {
 		NodeID int64 `json:"nodeId"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
-	node, err := s.svc.AdminSwitchEmployee(ip, req.NodeID)
+	if !readJSON(w, r, &input) {
+		return
+	}
+	if input.NodeID < 0 {
+		writeErr(w, http.StatusBadRequest, "节点 ID 无效")
+		return
+	}
+	node, err := s.svc.AdminSwitchEmployee(ip.Unmap(), input.NodeID, currentAdmin(r).Username)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		appError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"node": nodePublic(node, true)})
 }
 
-// ============ 规则（FR-ADM-07） ============
-
 func (s *Server) handleGetRules(w http.ResponseWriter, r *http.Request) {
-	rule, _ := s.svc.Store().GetRule()
+	rule, err := s.svc.Store().GetRule()
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "规则暂时不可用")
+		return
+	}
 	if rule == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"content": "", "updatedBy": "", "updatedAt": nil})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"content":   rule.Content,
-		"updatedBy": rule.UpdatedBy,
-		"updatedAt": rule.UpdatedAt,
-	})
+	writeJSON(w, http.StatusOK, rule)
 }
 
 func (s *Server) handleSaveRules(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Content string `json:"content"`
+	var input struct {
+		Content *string `json:"content"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, "参数非法")
+	if !readJSON(w, r, &input) {
 		return
 	}
-	admin := s.currentAdmin(r)
-	if err := s.svc.SaveRule(req.Content, admin.Username); err != nil {
-		writeErr(w, http.StatusBadRequest, "规则校验失败: "+err.Error())
+	if input.Content == nil || len(*input.Content) > 256<<10 {
+		writeErr(w, http.StatusBadRequest, "规则文本缺失或过长")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	if err := s.svc.SaveRule(r.Context(), *input.Content, currentAdmin(r).Username); err != nil {
+		appError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
-
-// ============ 系统设置（FR-ADM-08） ============
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.svc.Settings())
 }
 
 func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
-	var ns app.Settings
-	if err := json.NewDecoder(r.Body).Decode(&ns); err != nil {
-		writeErr(w, http.StatusBadRequest, "参数非法")
+	var data json.RawMessage
+	if !readJSON(w, r, &data) {
 		return
 	}
-	if err := s.svc.UpdateSettings(&ns); err != nil {
-		writeErr(w, http.StatusInternalServerError, "保存设置失败")
+	if len(data) == 0 || data[0] != '{' {
+		writeErr(w, http.StatusBadRequest, "系统设置必须是 JSON 对象")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	err := s.svc.UpdateSettings(r.Context(), currentAdmin(r).Username, func(settings *app.Settings) error {
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(settings); err != nil {
+			return errors.New("设置字段的名称或类型不正确")
+		}
+		return nil
+	})
+	if err != nil {
+		appError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-// ============ 日志（FR-ADM-09） ============
-
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
-	level := r.URL.Query().Get("level")
-	actor := r.URL.Query().Get("actor")
-	keyword := r.URL.Query().Get("keyword")
-	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	pageSize, _ := strconv.Atoi(r.URL.Query().Get("pageSize"))
-	if page < 1 {
-		page = 1
-	}
+	q := r.URL.Query()
+	page, _ := strconv.Atoi(q.Get("page"))
+	pageSize, _ := strconv.Atoi(q.Get("pageSize"))
 	if pageSize < 1 || pageSize > 200 {
 		pageSize = 20
 	}
-	logs, total, err := s.svc.Store().ListAuditLogs(level, actor, keyword, pageSize, (page-1)*pageSize)
+	page = min(max(1, page), 1_000_000)
+	logs, total, err := s.svc.Store().ListAuditLogs(q.Get("level"), q.Get("actor"), q.Get("keyword"), pageSize, (page-1)*pageSize)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "查询日志失败")
+		writeErr(w, http.StatusServiceUnavailable, "日志暂时不可用")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"logs": logs, "total": total, "page": page})
+	writeJSON(w, http.StatusOK, map[string]any{"logs": logs, "total": total, "page": page, "retentionDays": s.svc.LogRetentionDays()})
 }
-
-// ============ 管理员账号（FR-ADM-10） ============
 
 func (s *Server) handleListAdmins(w http.ResponseWriter, r *http.Request) {
 	admins, err := s.svc.Store().ListAdmins()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "查询失败")
+		writeErr(w, http.StatusServiceUnavailable, "管理员账号暂时不可用")
 		return
 	}
 	out := make([]map[string]any, 0, len(admins))
 	for _, a := range admins {
-		out = append(out, map[string]any{
-			"id": a.ID, "username": a.Username, "role": a.Role, "enabled": a.Enabled,
-		})
+		row := adminView(a)
+		row["enabled"] = a.Enabled
+		row["self"] = currentAdmin(r).ID == a.ID
+		out = append(out, row)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleCreateAdmin(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Username == "" || len(req.Password) < 6 {
-		writeErr(w, http.StatusBadRequest, "用户名不能为空，密码至少 6 位")
+	var input struct{ Username, Password string }
+	if !readJSON(w, r, &input) {
 		return
 	}
-	if _, err := s.svc.Store().GetAdminByUsername(req.Username); err == nil {
-		// 已存在
-		if a, _ := s.svc.Store().GetAdminByUsername(req.Username); a != nil {
-			writeErr(w, http.StatusBadRequest, "用户名已存在")
-			return
-		}
+	if !adminauth.ValidUsername(input.Username) {
+		writeErr(w, http.StatusBadRequest, "账号名长度无效或含空白字符")
+		return
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	hash, err := adminauth.Hash(input.Password)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "密码处理失败")
+		appError(w, err)
 		return
 	}
-	if err := s.svc.Store().CreateAdmin(&db.Admin{
-		Username: req.Username, PasswordHash: string(hash), Role: "admin", Enabled: true,
-	}); err != nil {
-		writeErr(w, http.StatusInternalServerError, "创建失败")
+	err = s.svc.Store().Transaction(r.Context(), func(tx *db.Store) error {
+		if _, err := tx.GetAdminByUsername(input.Username); err == nil {
+			return errors.New("用户名已存在")
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		return tx.CreateAdmin(&db.Admin{Username: input.Username, PasswordHash: hash, Role: "admin", Enabled: true})
+	})
+	if err != nil {
+		appError(w, err)
 		return
 	}
-	s.svc.Audit().Info(s.currentAdmin(r).Username, "admin_create", "新增管理员 "+req.Username)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.svc.Audit().Info(currentAdmin(r).Username, "admin_create", "新增管理员 "+input.Username)
+	writeJSON(w, http.StatusCreated, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleUpdateAdmin(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "ID 非法")
+	id, ok := idValue(w, r)
+	if !ok {
 		return
 	}
-	var req struct {
+	var input struct {
 		Password *string `json:"password"`
 		Enabled  *bool   `json:"enabled"`
 		Role     *string `json:"role"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, "参数非法")
+	if !readJSON(w, r, &input) {
 		return
 	}
-	if req.Password != nil && *req.Password != "" {
-		hash, _ := bcrypt.GenerateFromPassword([]byte(*req.Password), bcrypt.DefaultCost)
-		if err := s.svc.Store().UpdateAdminPassword(id, string(hash)); err != nil {
-			writeErr(w, http.StatusInternalServerError, "更新失败")
+	if input.Role != nil && *input.Role != "admin" {
+		writeErr(w, http.StatusBadRequest, "未知的管理员角色")
+		return
+	}
+	if input.Password == nil && input.Enabled == nil {
+		writeErr(w, http.StatusBadRequest, "没有账号变更")
+		return
+	}
+	var hashed *string
+	if input.Password != nil {
+		hash, err := adminauth.Hash(*input.Password)
+		if err != nil {
+			appError(w, err)
 			return
 		}
+		hashed = &hash
 	}
-	if req.Enabled != nil {
-		if err := s.svc.Store().UpdateAdminEnabled(id, *req.Enabled); err != nil {
-			writeErr(w, http.StatusInternalServerError, "更新失败")
-			return
-		}
+	if err := s.svc.Store().ChangeAdmin(r.Context(), id, hashed, input.Enabled, false); err != nil {
+		appError(w, err)
+		return
 	}
-	if req.Role != nil {
-		if err := s.svc.Store().UpdateAdminRole(id, *req.Role); err != nil {
-			writeErr(w, http.StatusInternalServerError, "更新失败")
-			return
-		}
-	}
-	s.svc.Audit().Info(s.currentAdmin(r).Username, "admin_update", fmt.Sprintf("更新管理员 #%d", id))
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.sessions.revokeAdmin(id)
+	s.svc.Audit().Info(currentAdmin(r).Username, "admin_update", fmt.Sprintf("更新管理员 #%d", id))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleDeleteAdmin(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "ID 非法")
+	id, ok := idValue(w, r)
+	if !ok {
 		return
 	}
-	me := s.currentAdmin(r)
-	if me != nil && me.ID == id {
-		writeErr(w, http.StatusBadRequest, "不能删除自己")
+	admin := currentAdmin(r)
+	if admin.ID == id {
+		writeErr(w, http.StatusBadRequest, "不能删除当前账号")
 		return
 	}
-	n, _ := s.svc.Store().CountEnabledAdmins()
-	if n <= 1 {
-		writeErr(w, http.StatusBadRequest, "至少保留一个启用账号")
+	if err := s.svc.Store().ChangeAdmin(r.Context(), id, nil, nil, true); err != nil {
+		appError(w, err)
 		return
 	}
-	if err := s.svc.Store().DeleteAdmin(id); err != nil {
-		writeErr(w, http.StatusInternalServerError, "删除失败")
-		return
-	}
-	s.svc.Audit().Info(me.Username, "admin_delete", fmt.Sprintf("删除管理员 #%d", id))
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.sessions.revokeAdmin(id)
+	s.svc.Audit().Info(admin.Username, "admin_delete", fmt.Sprintf("删除管理员 #%d", id))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

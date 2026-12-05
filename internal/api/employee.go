@@ -5,167 +5,102 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strings"
+	"strconv"
 	"time"
 
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/app"
 	"github.com/jamcaaxian/egress-proxy-gateway/internal/db"
 	"github.com/jamcaaxian/egress-proxy-gateway/internal/scripts"
 )
 
-// handleSiteConfig 员工端站点配置（FR-EMP-01/02/06）
 func (s *Server) handleSiteConfig(w http.ResponseWriter, r *http.Request) {
+	settings := s.svc.Settings()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"gatewayIP":    s.svc.GatewayIP(),
-		"proxyPort":    s.svc.ProxyPort(),
-		"probeTargets": s.svc.Settings().ProbeTargets,
-		"testTargets":  s.svc.Settings().TestTargets,
+		"gatewayIP": s.svc.GatewayIP(), "proxyPort": s.svc.ProxyPort(),
+		"proxyAddress": net.JoinHostPort(s.svc.GatewayIP(), strconv.Itoa(s.svc.ProxyPort())),
+		"probeTargets": settings.ProbeTargets, "testTargets": settings.TestTargets,
 	})
 }
 
-// handleExitIPs 已知节点出口 IP 集合 + 网关自身 IP（FR-EMP-01 检测比对）
 func (s *Server) handleExitIPs(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
-		"gatewayIP":   s.svc.GatewayIP(),
-		"nodeExitIPs": s.nodeExitIPs(),
-	})
-}
-
-// nodeExitIPs 收集启用节点的去重出口 IP
-func (s *Server) nodeExitIPs() []string {
-	nodes, err := s.svc.Store().ListEnabledNodes()
-	if err != nil {
-		return nil
-	}
+	nodes, invalid := s.svc.NodeStates()
 	seen := map[string]bool{}
-	var out []string
+	ips := make([]string, 0)
 	for _, n := range nodes {
-		ip := strings.TrimSpace(n.ExitIP)
-		if ip != "" && !seen[ip] {
-			seen[ip] = true
-			out = append(out, ip)
+		if app.NodeEnabled(n) && invalid[n.ID] == "" && n.Status == db.NodeOnline && n.ExitIP != "" && !seen[n.ExitIP] {
+			ips = append(ips, n.ExitIP)
+			seen[n.ExitIP] = true
 		}
 	}
-	return out
+	writeJSON(w, http.StatusOK, map[string]any{"gatewayIP": s.svc.GatewayIP(), "nodeExitIPs": ips})
 }
 
-// handleEmployeeNodes 员工端节点列表（不下发地址与协议参数）
 func (s *Server) handleEmployeeNodes(w http.ResponseWriter, r *http.Request) {
-	nodes, err := s.svc.Store().ListEnabledNodes()
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "查询节点失败")
-		return
-	}
-	ip := clientIP(r)
-	currentName := ""
-	if sess, _ := s.svc.Sessions().Get(ip); sess != nil {
-		if n, _ := s.svc.Store().GetNode(sess.NodeID); n != nil {
-			currentName = n.Name
-		}
-	}
-	type nodeView struct {
-		ID        int64  `json:"id"`
-		Name      string `json:"name"`
-		Status    string `json:"status"`
-		LatencyMS int    `json:"latencyMs"`
-		Current   bool   `json:"current"`
-	}
-	out := make([]nodeView, 0, len(nodes))
+	nodes, invalid := s.svc.NodeStates()
+	current := s.svc.CurrentEmployee(clientIP(r))
+	out := make([]map[string]any, 0, len(nodes))
 	for _, n := range nodes {
-		out = append(out, nodeView{
-			ID:        n.ID,
-			Name:      n.Name,
-			Status:    string(n.Status),
-			LatencyMS: n.LatencyMS,
-			Current:   n.Name == currentName,
-		})
+		if app.NodeEnabled(n) && invalid[n.ID] == "" {
+			out = append(out, nodePublic(n, current != nil && current.ID == n.ID))
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// handleCurrent 当前源 IP 的分配节点；首次访问自动分配（PRD：新员工自动分配）。
 func (s *Server) handleCurrent(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
-	node, err := s.svc.EnsureEmployee(ip)
-	if err != nil {
-		// 无可用节点时返回 null，前端显示提示
-		writeJSON(w, http.StatusOK, map[string]any{"node": nil, "error": err.Error()})
+	node := s.svc.CurrentEmployee(clientIP(r))
+	if node == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"node": nil})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"node": nodePublic(node, true)})
 }
 
-// handleSwitch 员工手动切换节点（冷却 + 避开当前）
 func (s *Server) handleSwitch(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
-	node, err := s.svc.SwitchEmployee(ip)
+	node, err := s.svc.SwitchEmployee(clientIP(r))
 	if err != nil {
-		writeErr(w, http.StatusTooManyRequests, err.Error())
+		appError(w, err)
 		return
 	}
-	s.svc.Audit().Info(ip, "employee_switch", "手动切换 → "+node.Name)
 	writeJSON(w, http.StatusOK, map[string]any{"node": nodePublic(node, true)})
 }
 
-// handleProxyCheck 后端兜底检测：返回网关直连出口探测结果与节点出口 IP 集合
-func (s *Server) handleProxyCheck(w http.ResponseWriter, r *http.Request) {
-	exitIP := s.directEgressProbe()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"exitIP":      exitIP,
-		"gatewayIP":   s.svc.GatewayIP(),
-		"nodeExitIPs": s.nodeExitIPs(),
-	})
-}
-
-// directEgressProbe 网关自身直连探测出口 IP（尽力而为）
-func (s *Server) directEgressProbe() string {
-	targets := s.svc.Settings().ProbeTargets
-	if len(targets) == 0 {
-		return ""
-	}
-	client := &http.Client{Timeout: 5 * time.Second}
-	for _, t := range targets {
-		resp, err := client.Get(t)
-		if err != nil {
-			continue
-		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		resp.Body.Close()
-		s := strings.TrimSpace(string(body))
-		if ip := net.ParseIP(strings.Trim(s, `"`)); ip != nil {
-			return strings.Trim(s, `"`)
-		}
-	}
-	return ""
-}
-
-// handleDownloadScript 一键配置脚本下载（FR-EMP-03）
-func (s *Server) handleDownloadScript(w http.ResponseWriter, r *http.Request) {
-	osName := r.PathValue("os")
-	format := r.URL.Query().Get("format")
-	if !scripts.Supported(osName) {
-		writeErr(w, http.StatusBadRequest, "不支持的操作系统")
+func (s *Server) handleConnectivity(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if !s.limit.take("connectivity/"+ip.String(), 3, time.Minute) {
+		writeErr(w, http.StatusTooManyRequests, "检测频率过高")
 		return
 	}
-	filename, content, mime, err := scripts.Generate(scripts.OS(osName), s.svc.GatewayIP(), s.svc.ProxyPort(), format)
+	select {
+	case s.probes <- struct{}{}:
+		defer func() { <-s.probes }()
+	default:
+		writeErr(w, http.StatusTooManyRequests, "检测服务繁忙，请稍后重试")
+		return
+	}
+	result, err := s.svc.TestConnectivity(r.Context(), ip)
+	if err != nil {
+		appError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleDownloadScript(w http.ResponseWriter, r *http.Request) {
+	name, content, mime, err := scripts.Generate(scripts.OS(r.PathValue("os")), s.svc.GatewayIP(), s.svc.ProxyPort(), r.URL.Query().Get("format"))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	ip := clientIP(r)
-	s.svc.Audit().Info(ip, "script_download", fmt.Sprintf("下载 %s", filename))
+	if s.limit.take("download-log/"+clientIP(r).String(), 3, time.Minute) {
+		s.svc.Audit().Info(clientIP(r).String(), "script_download", "下载 "+name)
+	}
 	w.Header().Set("Content-Type", mime)
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
+	w.Header().Set("Cache-Control", "no-store")
 	_, _ = io.WriteString(w, content)
 }
 
-// nodePublic 员工可见的节点信息（绝不下发 server/port/params）
 func nodePublic(n *db.Node, current bool) map[string]any {
-	return map[string]any{
-		"id":        n.ID,
-		"name":      n.Name,
-		"status":    string(n.Status),
-		"latencyMs": n.LatencyMS,
-		"current":   current,
-	}
+	return map[string]any{"id": n.ID, "name": n.Name, "status": n.Status, "latencyMs": n.LatencyMS, "current": current}
 }

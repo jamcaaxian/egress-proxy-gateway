@@ -1,27 +1,30 @@
 package proxyuri
 
-import "testing"
+import (
+	"encoding/base64"
+	"testing"
+)
 
 func TestParseVless(t *testing.T) {
-	raw := "vless://fb00d65a-aa70-4985-b2bc-6b48009d376c@cfyes.example.top:443?type=ws&encryption=none&host=jp.example.xyz&path=%2Fliangxin%2Fjp1&security=tls&fp=safari&sni=jp.example.xyz#%E8%8A%82%E7%82%B91"
+	raw := "vless://00000000-0000-4000-8000-000000000001@proxy.example.net:443?type=ws&encryption=none&host=edge.example.org&path=%2Ffixture%2Fjp1&security=tls&fp=safari&sni=edge.example.org#%E8%8A%82%E7%82%B91"
 	e, err := ParseURI(raw)
 	if err != nil {
 		t.Fatalf("ParseURI: %v", err)
 	}
-	if e["type"] != "vless" || e["server"] != "cfyes.example.top" || e["port"] != 443 {
+	if e["type"] != "vless" || e["server"] != "proxy.example.net" || e["port"] != 443 {
 		t.Fatalf("基础字段错误: %+v", e)
 	}
-	if e["uuid"] != "fb00d65a-aa70-4985-b2bc-6b48009d376c" {
+	if e["uuid"] != "00000000-0000-4000-8000-000000000001" {
 		t.Fatalf("uuid 错误")
 	}
-	if e["tls"] != true || e["servername"] != "jp.example.xyz" {
+	if e["tls"] != true || e["servername"] != "edge.example.org" {
 		t.Fatalf("tls/servername 错误: %+v", e)
 	}
 	if e["network"] != "ws" {
 		t.Fatalf("network 应为 ws")
 	}
 	ws, ok := e["ws-opts"].(map[string]any)
-	if !ok || ws["path"] != "/liangxin/jp1" {
+	if !ok || ws["path"] != "/fixture/jp1" {
 		t.Fatalf("ws-opts 错误: %+v", e["ws-opts"])
 	}
 	if e["name"] != "节点1" {
@@ -103,32 +106,17 @@ func TestParseUnsupported(t *testing.T) {
 	}
 }
 
-func b64(s string) string {
-	const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-	var out []byte
-	for i := 0; i < len(s); i += 3 {
-		var b1, b2, b3 = s[i], byte(0), byte(0)
-		if i+1 < len(s) {
-			b2 = s[i+1]
-		}
-		if i+2 < len(s) {
-			b3 = s[i+2]
-		}
-		o1 := b1 >> 2
-		o2 := (b1&0x03)<<4 | b2>>4
-		o3 := (b2&0x0f)<<2 | b3>>6
-		o4 := b3 & 0x3f
-		out = append(out, chars[o1], chars[o2])
-		if i+1 < len(s) {
-			out = append(out, chars[o3])
-		} else {
-			out = append(out, '=')
-		}
-		if i+2 < len(s) {
-			out = append(out, chars[o4])
-		} else {
-			out = append(out, '=')
-		}
+func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+func TestVmessNumericFieldsAndVlessReality(t *testing.T) {
+	raw := base64.RawURLEncoding.EncodeToString([]byte(`{"add":"proxy.example.net","port":443,"id":"00000000-0000-4000-8000-000000000001","aid":0}`))
+	node, err := ParseURI("vmess://" + raw)
+	if err != nil || node["port"] != 443 || node["alterId"] != 0 {
+		t.Fatalf("numeric VMess metadata: %v", err)
 	}
-	return string(out)
+	node, err = ParseURI("vless://00000000-0000-4000-8000-000000000001@[2001:db8::42]:443?security=reality&pbk=fixture&sid=ab01#fixture")
+	opts, _ := node["reality-opts"].(map[string]any)
+	if err != nil || node["server"] != "2001:db8::42" || opts["short-id"] != "ab01" || opts["public-key"] != "fixture" {
+		t.Fatalf("IPv6 REALITY node not preserved: %v", err)
+	}
 }

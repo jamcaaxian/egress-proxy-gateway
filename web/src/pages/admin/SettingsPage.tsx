@@ -11,24 +11,34 @@ import { useToast } from "@/components/ui/use-toast";
 export default function SettingsPage() {
     const [s, setS] = useState<SystemSettings | null>(null);
     const [saving, setSaving] = useState(false);
+    const [probeTargets, setProbeTargets] = useState("");
+    const [testTargets, setTestTargets] = useState("");
+    const [loadError, setLoadError] = useState("");
     const { toast } = useToast();
 
     useEffect(() => {
-        api.get("/api/admin/settings")
-            .then(r => setS(r.data))
-            .catch(e => toast({ variant: "destructive", title: "加载失败", description: errMsg(e) }));
-    }, [toast]);
+        const controller = new AbortController();
+        api.get<SystemSettings>("/api/admin/settings", { signal: controller.signal })
+            .then(r => {
+                setS(r.data);
+                setProbeTargets(r.data.probeTargets.join("\n"));
+                setTestTargets(r.data.testTargets.join("\n"));
+            })
+            .catch(e => { if (!controller.signal.aborted) setLoadError(errMsg(e)); });
+        return () => controller.abort();
+    }, []);
 
     const set = <K extends keyof SystemSettings>(k: K, v: SystemSettings[K]) => {
         if (s) setS({ ...s, [k]: v });
     };
 
     const save = async () => {
-        if (!s) return;
+        if (!s || saving) return;
         setSaving(true);
         try {
-            await api.put("/api/admin/settings", s);
-            toast({ title: "设置已保存", description: "即时生效（端口/HTTPS 等需重启项除外）" });
+            const parse = (value: string) => value.split(/\r?\n/).map(v => v.trim()).filter(Boolean);
+            await api.put("/api/admin/settings", { ...s, probeTargets: parse(probeTargets), testTargets: parse(testTargets) });
+            toast({ title: "设置已生效" });
         } catch (e) {
             toast({ variant: "destructive", title: "保存失败", description: errMsg(e) });
         } finally {
@@ -36,7 +46,7 @@ export default function SettingsPage() {
         }
     };
 
-    if (!s) return <div className="text-muted-foreground">加载中…</div>;
+    if (!s) return <div role="status" className="text-muted-foreground">{loadError || "加载中…"}</div>;
 
     return (
         <div className="max-w-3xl space-y-4">
@@ -95,7 +105,8 @@ export default function SettingsPage() {
                             </SelectTrigger>
                             <SelectContent>
                                 <SelectItem value="GLOBAL">全局最优节点组</SelectItem>
-                                <SelectItem value="DIRECT">直连</SelectItem>
+                                <SelectItem value="DIRECT">允许直连</SelectItem>
+                                <SelectItem value="REJECT">拒绝</SelectItem>
                             </SelectContent>
                         </Select>
                     </div>
@@ -139,32 +150,16 @@ export default function SettingsPage() {
                         <Label>出口 IP 探测目标（每行一个）</Label>
                         <textarea
                             className="min-h-[80px] w-full rounded-md border border-input bg-transparent p-2 font-mono text-sm"
-                            value={s.probeTargets.join("\n")}
-                            onChange={e =>
-                                set(
-                                    "probeTargets",
-                                    e.target.value
-                                        .split("\n")
-                                        .map(x => x.trim())
-                                        .filter(Boolean)
-                                )
-                            }
+                            value={probeTargets}
+                            onChange={e => setProbeTargets(e.target.value)}
                         />
                     </div>
                     <div className="col-span-3 space-y-1">
                         <Label>员工端连通性测试目标（每行一个）</Label>
                         <textarea
                             className="min-h-[80px] w-full rounded-md border border-input bg-transparent p-2 font-mono text-sm"
-                            value={s.testTargets.join("\n")}
-                            onChange={e =>
-                                set(
-                                    "testTargets",
-                                    e.target.value
-                                        .split("\n")
-                                        .map(x => x.trim())
-                                        .filter(Boolean)
-                                )
-                            }
+                            value={testTargets}
+                            onChange={e => setTestTargets(e.target.value)}
                         />
                     </div>
                 </CardContent>

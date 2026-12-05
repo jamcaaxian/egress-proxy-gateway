@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -19,7 +20,7 @@ func ParseURI(raw string) (map[string]any, error) {
 	}
 	colon := strings.Index(raw, "://")
 	if colon <= 0 {
-		return nil, fmt.Errorf("非法 URI: %s", truncate(raw))
+		return nil, fmt.Errorf("非法节点 URI")
 	}
 	scheme := strings.ToLower(raw[:colon])
 	rest := raw[colon+3:]
@@ -36,8 +37,12 @@ func ParseURI(raw string) (map[string]any, error) {
 		return parseHysteria2(rest)
 	case "socks5", "socks":
 		return parseSocks5(rest)
-	case "http":
-		return parseHTTP(rest)
+	case "http", "https":
+		entry, err := parseHTTP(rest)
+		if err == nil && scheme == "https" {
+			entry["tls"] = true
+		}
+		return entry, err
 	default:
 		return nil, fmt.Errorf("不支持的协议: %s", scheme)
 	}
@@ -59,15 +64,15 @@ func splitURITail(rest string) (authority, query, fragment string) {
 
 // parseHostPort 拆分 host:port
 func parseHostPort(authority string) (host string, port int, err error) {
-	if i := strings.LastIndexByte(authority, ':'); i >= 0 {
-		host = authority[:i]
-		p, err2 := strconv.Atoi(authority[i+1:])
-		if err2 != nil {
-			return "", 0, fmt.Errorf("端口非法: %s", authority)
-		}
-		return host, p, nil
+	host, rawPort, err := net.SplitHostPort(authority)
+	if err != nil || host == "" || strings.ContainsAny(host, " /?#") {
+		return "", 0, fmt.Errorf("服务器地址无效")
 	}
-	return authority, 0, fmt.Errorf("缺少端口: %s", authority)
+	port, err = strconv.Atoi(rawPort)
+	if err != nil || port < 1 || port > 65535 {
+		return "", 0, fmt.Errorf("端口无效")
+	}
+	return host, port, nil
 }
 
 // unescapeName 解码 URI fragment 作为节点名
@@ -75,7 +80,7 @@ func unescapeName(fragment string) string {
 	if fragment == "" {
 		return ""
 	}
-	if d, err := url.QueryUnescape(fragment); err == nil {
+	if d, err := url.PathUnescape(fragment); err == nil {
 		return d
 	}
 	return fragment
@@ -105,14 +110,17 @@ func parseVless(rest string) (map[string]any, error) {
 	authority, query, fragment := splitURITail(rest)
 	at := strings.LastIndexByte(authority, '@')
 	if at < 0 {
-		return nil, fmt.Errorf("vless URI 缺少 @")
+		return nil, fmt.Errorf("vless URI 缺少用户 ID")
 	}
-	uuid := authority[:at]
+	uuid, _ := url.PathUnescape(authority[:at])
 	host, port, err := parseHostPort(authority[at+1:])
 	if err != nil {
 		return nil, err
 	}
 	p := parseQuery(query)
+	if uuid == "" || p["security"] == "reality" && p["pbk"] == "" {
+		return nil, fmt.Errorf("vless URI 缺少用户 ID 或 REALITY 公钥")
+	}
 	entry := map[string]any{
 		"type":   "vless",
 		"name":   unescapeName(fragment),
@@ -130,10 +138,10 @@ func parseVless(rest string) (map[string]any, error) {
 //	vmess://uuid@host:port?params#name
 func parseVmess(rest string) (map[string]any, error) {
 	// 形态 2：包含 @
-	if strings.Contains(rest, "@") && !strings.HasPrefix(rest, "//") {
+	if authority, _, _ := splitURITail(rest); strings.Contains(authority, "@") {
 		authority, query, fragment := splitURITail(rest)
 		at := strings.LastIndexByte(authority, '@')
-		uuid := authority[:at]
+		uuid, _ := url.PathUnescape(authority[:at])
 		host, port, err := parseHostPort(authority[at+1:])
 		if err != nil {
 			return nil, err
@@ -152,36 +160,34 @@ func parseVmess(rest string) (map[string]any, error) {
 	if i := strings.IndexByte(rest, '#'); i >= 0 {
 		raw = rest[:i]
 	}
-	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(raw))
+	decoded, err := decodeBase64(strings.TrimSpace(raw))
 	if err != nil {
-		// 部分编码带 URL-safe
-		decoded, err = base64.RawURLEncoding.DecodeString(strings.TrimSpace(raw))
-		if err != nil {
-			return nil, fmt.Errorf("vmess JSON 解码失败")
-		}
+		return nil, fmt.Errorf("vmess JSON 解码失败")
 	}
 	var v struct {
-		V    string `json:"v"`
-		Ps   string `json:"ps"`
-		Add  string `json:"add"`
-		Port string `json:"port"`
-		ID   string `json:"id"`
-		Aid  string `json:"aid"`
-		Scy  string `json:"scy"`
-		Net  string `json:"net"`
-		Type string `json:"type"`
-		Host string `json:"host"`
-		Path string `json:"path"`
-		TLS  string `json:"tls"`
-		SNI  string `json:"sni"`
-		ALPN string `json:"alpn"`
-		FP   string `json:"fp"`
+		V    string  `json:"v"`
+		Ps   string  `json:"ps"`
+		Add  string  `json:"add"`
+		Port integer `json:"port"`
+		ID   string  `json:"id"`
+		Aid  integer `json:"aid"`
+		Scy  string  `json:"scy"`
+		Net  string  `json:"net"`
+		Type string  `json:"type"`
+		Host string  `json:"host"`
+		Path string  `json:"path"`
+		TLS  string  `json:"tls"`
+		SNI  string  `json:"sni"`
+		ALPN string  `json:"alpn"`
+		FP   string  `json:"fp"`
 	}
 	if err := json.Unmarshal(decoded, &v); err != nil {
 		return nil, fmt.Errorf("vmess JSON 解析失败")
 	}
-	port, _ := strconv.Atoi(v.Port)
-	aid, _ := strconv.Atoi(v.Aid)
+	port, aid := int(v.Port), int(v.Aid)
+	if port < 1 || port > 65535 || v.Add == "" || v.ID == "" || aid < 0 {
+		return nil, fmt.Errorf("vmess 地址、端口或用户 ID 无效")
+	}
 	if v.Scy == "" {
 		v.Scy = "auto"
 	}
@@ -205,6 +211,12 @@ func parseVmess(rest string) (map[string]any, error) {
 	if v.SNI != "" {
 		entry["servername"] = v.SNI
 	}
+	if v.Net == "grpc" && v.Path != "" {
+		entry["grpc-opts"] = map[string]any{"grpc-service-name": v.Path}
+	}
+	if v.ALPN != "" {
+		entry["alpn"] = strings.Split(v.ALPN, ",")
+	}
 	if v.FP != "" {
 		entry["client-fingerprint"] = v.FP
 	}
@@ -213,10 +225,9 @@ func parseVmess(rest string) (map[string]any, error) {
 
 // parseSS ss://base64(method:password)@host:port#name 或 ss://base64(method:password@host:port)#name
 func parseSS(rest string) (map[string]any, error) {
-	fragment := ""
-	if i := strings.IndexByte(rest, '#'); i >= 0 {
-		fragment = rest[i+1:]
-		rest = rest[:i]
+	rest, query, fragment := splitURITail(rest)
+	if strings.Contains(rest, "@") {
+		rest = strings.TrimSuffix(rest, "/")
 	}
 	// 去 @ 分隔
 	at := strings.LastIndexByte(rest, '@')
@@ -234,15 +245,40 @@ func parseSS(rest string) (map[string]any, error) {
 	if host == "" {
 		return nil, fmt.Errorf("ss URI 缺少 host")
 	}
-	return map[string]any{
+	entry := map[string]any{
 		"type": "ss", "name": unescapeName(fragment), "server": host, "port": port,
 		"cipher": method, "password": password,
-	}, nil
+	}
+	if plugin := parseQuery(query)["plugin"]; plugin != "" {
+		parts := strings.Split(plugin, ";")
+		name := parts[0]
+		if name == "obfs-local" || name == "simple-obfs" {
+			name = "obfs"
+		}
+		opts := map[string]any{}
+		for _, part := range parts[1:] {
+			key, value, hasValue := strings.Cut(part, "=")
+			switch key {
+			case "obfs":
+				key = "mode"
+			case "obfs-host":
+				key = "host"
+			}
+			if hasValue {
+				opts[key] = value
+			} else if key != "" {
+				opts[key] = true
+			}
+		}
+		entry["plugin"], entry["plugin-opts"] = name, opts
+	}
+	return entry, nil
 }
 
 func parseSSCredentials(credPart, hostPart string) (method, password, host string, port int, err error) {
 	// 尝试将 credPart 作为 base64 解码
-	if d, derr := base64.StdEncoding.DecodeString(credPart); derr == nil {
+	credPart, _ = url.PathUnescape(credPart)
+	if d, derr := decodeBase64(credPart); derr == nil {
 		cred := string(d)
 		if at := strings.LastIndexByte(cred, '@'); at >= 0 && hostPart == "" {
 			hostPart = cred[at+1:]
@@ -273,7 +309,7 @@ func parseTrojan(rest string) (map[string]any, error) {
 	if at < 0 {
 		return nil, fmt.Errorf("trojan URI 缺少 @")
 	}
-	password := authority[:at]
+	password, _ := url.PathUnescape(authority[:at])
 	host, port, err := parseHostPort(authority[at+1:])
 	if err != nil {
 		return nil, err
@@ -296,7 +332,7 @@ func parseHysteria2(rest string) (map[string]any, error) {
 	at := strings.LastIndexByte(authority, '@')
 	var password string
 	if at >= 0 {
-		password = authority[:at]
+		password, _ = url.PathUnescape(authority[:at])
 		authority = authority[at+1:]
 	}
 	host, port, err := parseHostPort(authority)
@@ -337,8 +373,8 @@ func parseSocks5(rest string) (map[string]any, error) {
 		cred := rest[:at]
 		rest = rest[at+1:]
 		if i := strings.IndexByte(cred, ':'); i >= 0 {
-			entry["username"] = cred[:i]
-			entry["password"] = cred[i+1:]
+			entry["username"], _ = url.PathUnescape(cred[:i])
+			entry["password"], _ = url.PathUnescape(cred[i+1:])
 		}
 	}
 	host, port, err := parseHostPort(rest)
@@ -368,8 +404,19 @@ func applyCommonParams(entry map[string]any, p map[string]string) {
 	if p["security"] == "tls" || p["security"] == "reality" || p["security"] == "xtls" {
 		entry["tls"] = true
 	}
+
+	if p["security"] == "reality" {
+		opts := map[string]any{"public-key": p["pbk"], "short-id": p["sid"]}
+		entry["reality-opts"] = opts
+		if p["fp"] == "" {
+			entry["client-fingerprint"] = "chrome"
+		}
+	}
 	if p["sni"] != "" {
 		entry["servername"] = p["sni"]
+	}
+	if p["alpn"] != "" {
+		entry["alpn"] = strings.Split(p["alpn"], ",")
 	}
 	if p["fp"] != "" {
 		entry["client-fingerprint"] = p["fp"]
@@ -409,9 +456,30 @@ func applyCommonParams(entry map[string]any, p map[string]string) {
 	}
 }
 
-func truncate(s string) string {
-	if len(s) > 80 {
-		return s[:80] + "..."
+type integer int
+
+func (i *integer) UnmarshalJSON(data []byte) error {
+	var text string
+	if len(data) > 0 && data[0] == '"' {
+		if err := json.Unmarshal(data, &text); err != nil {
+			return err
+		}
+	} else {
+		text = string(data)
 	}
-	return s
+	if text == "" || text == "null" {
+		return nil
+	}
+	n, err := strconv.Atoi(text)
+	*i = integer(n)
+	return err
+}
+
+func decodeBase64(value string) ([]byte, error) {
+	for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if data, err := encoding.DecodeString(value); err == nil {
+			return data, nil
+		}
+	}
+	return nil, fmt.Errorf("Base64 编码无效")
 }

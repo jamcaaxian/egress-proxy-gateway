@@ -6,5 +6,5 @@ import "embed"
 
 // Dist 前端静态资源（Vite 构建产物）
 //
-//go:embed all:dist
+//go:embed dist*
 var Dist embed.FS

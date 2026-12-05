@@ -6,55 +6,82 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
+	"net/netip"
 	"os"
+	"path/filepath"
 	"time"
+
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/config"
 )
 
-// generateSelfSignedCert 生成自签 HTTPS 证书（有效期 10 年）
-func generateSelfSignedCert(dataDir, certFile, keyFile string) error {
-	if err := os.MkdirAll(dataDir, 0o755); err != nil {
-		return err
+func generateSelfSignedCert(cfg *config.Config) error {
+	if cfg.Server.CertFile == "" || cfg.Server.KeyFile == "" || cfg.Server.CertFile == cfg.Server.KeyFile {
+		return errors.New("需要独立的证书和密钥路径")
 	}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
-		return fmt.Errorf("生成 RSA 密钥失败: %w", err)
+		return err
 	}
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
 		return err
 	}
-	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject: pkix.Name{
-			CommonName:   "内网代理聚合网关",
-			Organization: []string{"Intranet Gateway"},
-		},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(10 * 365 * 24 * time.Hour),
-		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		BasicConstraintsValid: true,
-		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
-		DNSNames:              []string{"localhost", "gateway"},
+	now := time.Now()
+	cert := &x509.Certificate{
+		SerialNumber: serial, Subject: pkix.Name{CommonName: "Egress Proxy Gateway"},
+		NotBefore: now.Add(-5 * time.Minute), NotAfter: now.AddDate(0, 0, 365),
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	names := append([]string{"localhost", "127.0.0.1", "::1", cfg.Server.Listen, cfg.AdvertisedProxyHost()}, cfg.Server.CertNames...)
+	seen := map[string]bool{}
+	for _, name := range names {
+		if seen[name] || name == "" {
+			continue
+		}
+		seen[name] = true
+		if ip, err := netip.ParseAddr(name); err == nil {
+			if !ip.IsUnspecified() {
+				cert.IPAddresses = append(cert.IPAddresses, net.IP(ip.WithZone("").AsSlice()))
+			}
+		} else if config.ValidHost(name) {
+			cert.DNSNames = append(cert.DNSNames, name)
+		}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
 	if err != nil {
-		return fmt.Errorf("创建证书失败: %w", err)
-	}
-	// 写证书
-	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
 		return err
 	}
-	// 写私钥
 	keyBytes, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyBytes}), 0o600); err != nil {
+	if err := writePEM(cfg.Server.KeyFile, "PRIVATE KEY", keyBytes, 0o600); err != nil {
+		return err
+	}
+	if err := writePEM(cfg.Server.CertFile, "CERTIFICATE", der, 0o644); err != nil {
+		_ = os.Remove(cfg.Server.KeyFile)
 		return err
 	}
 	return nil
+}
+
+func writePEM(path, kind string, data []byte, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return fmt.Errorf("创建 %s 失败: %w", path, err)
+	}
+	err = pem.Encode(file, &pem.Block{Type: kind, Bytes: data})
+	err = errors.Join(err, file.Close())
+	if err != nil {
+		_ = os.Remove(path)
+	}
+	return err
 }

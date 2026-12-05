@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { RefreshCw, ArrowRightLeft } from "lucide-react";
 import { api, errMsg, type ConnInfo } from "@/api/client";
+import { useQuery } from "@/api/use-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -10,41 +11,31 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { useToast } from "@/components/ui/use-toast";
 
 export default function ConnectionsPage() {
-    const [conns, setConns] = useState<ConnInfo[]>([]);
     const [filterIP, setFilterIP] = useState("");
     const [filterNode, setFilterNode] = useState("");
     const [switchIP, setSwitchIP] = useState<string | null>(null);
     const { toast } = useToast();
-    const timer = useRef<ReturnType<typeof setInterval> | null>(null);
-
-    const load = useCallback(async () => {
-        try {
-            const params: Record<string, string> = {};
-            if (filterIP) params.ip = filterIP;
-            if (filterNode) params.node_id = filterNode;
-            setConns((await api.get("/api/admin/connections", { params })).data);
-        } catch (e) {
-            toast({ variant: "destructive", title: "加载失败", description: errMsg(e) });
-        }
-    }, [filterIP, filterNode, toast]);
-
-    useEffect(() => {
-        void load();
-        timer.current = setInterval(load, 3000);
-        return () => {
-            if (timer.current) clearInterval(timer.current);
-        };
-    }, [load]);
+    const load = useCallback(async (signal: AbortSignal) => {
+        const params: Record<string, string> = {};
+        if (filterIP.trim()) params.ip = filterIP.trim();
+        if (filterNode.trim()) params.node_id = filterNode.trim();
+        return (await api.get<ConnInfo[]>("/api/admin/connections", { params, signal })).data;
+    }, [filterIP, filterNode]);
+    const { data: conns = [], error, refresh } = useQuery(load, 3000, 250);
+    const [switching, setSwitching] = useState(false);
 
     const doSwitch = async () => {
-        if (!switchIP) return;
+        if (!switchIP || switching) return;
+        setSwitching(true);
         try {
             await api.post(`/api/admin/connections/${encodeURIComponent(switchIP)}/switch`, { nodeId: 0 });
             toast({ title: "已切换", description: `${switchIP} 已重新分配节点` });
             setSwitchIP(null);
-            void load();
+            refresh();
         } catch (e) {
             toast({ variant: "destructive", title: "切换失败", description: errMsg(e) });
+        } finally {
+            setSwitching(false);
         }
     };
 
@@ -52,7 +43,7 @@ export default function ConnectionsPage() {
         <div className="space-y-4">
             <div className="flex items-center justify-between">
                 <h2 className="text-xl font-semibold tracking-tight">连接监控</h2>
-                <Button variant="outline" size="sm" onClick={() => void load()}>
+                <Button variant="outline" size="sm" onClick={refresh}>
                     <RefreshCw className="h-4 w-4" /> 刷新
                 </Button>
             </div>
@@ -65,12 +56,13 @@ export default function ConnectionsPage() {
                 />
                 <Input
                     className="w-48"
-                    placeholder="按节点筛选"
+                    placeholder="按实际转发链筛选"
                     value={filterNode}
                     onChange={e => setFilterNode(e.target.value)}
                 />
             </div>
 
+            {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
             <Card>
                 <CardHeader>
                     <CardTitle className="text-base">实时连接（每 3 秒刷新）</CardTitle>
@@ -87,7 +79,7 @@ export default function ConnectionsPage() {
                                 <TableHead>下行</TableHead>
                                 <TableHead>↑速率</TableHead>
                                 <TableHead>↓速率</TableHead>
-                                <TableHead>规则</TableHead>
+                                <TableHead>转发入口</TableHead>
                                 <TableHead className="text-right">操作</TableHead>
                             </TableRow>
                         </TableHeader>
@@ -108,7 +100,7 @@ export default function ConnectionsPage() {
                                         {c.rule} {c.rulePayload}
                                     </TableCell>
                                     <TableCell className="text-right">
-                                        <Button size="sm" variant="ghost" onClick={() => setSwitchIP(c.sourceIP)}>
+                                        <Button size="sm" variant="ghost" aria-label="切换员工节点" onClick={() => setSwitchIP(c.sourceIP)}>
                                             <ArrowRightLeft className="h-3.5 w-3.5" />
                                         </Button>
                                     </TableCell>
@@ -139,7 +131,7 @@ export default function ConnectionsPage() {
                         <Button variant="outline" onClick={() => setSwitchIP(null)}>
                             取消
                         </Button>
-                        <Button onClick={doSwitch}>确认切换</Button>
+                        <Button onClick={doSwitch} disabled={switching}>确认切换</Button>
                     </DialogFooter>
                 </DialogContent>
             </Dialog>

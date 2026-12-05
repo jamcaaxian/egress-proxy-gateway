@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type AuditLog } from "@/api/client";
+import { useQuery } from "@/api/use-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -13,27 +14,25 @@ const levelBadge: Record<string, { label: string; variant: "success" | "warning"
 };
 
 export default function LogsPage() {
-    const [logs, setLogs] = useState<AuditLog[]>([]);
-    const [total, setTotal] = useState(0);
     const [page, setPage] = useState(1);
     const [keyword, setKeyword] = useState("");
     const [level, setLevel] = useState("");
     const pageSize = 20;
 
-    const load = useCallback(async () => {
-        const params: Record<string, string | number> = { page, pageSize };
-        if (keyword) params.keyword = keyword;
-        if (level) params.level = level;
-        const r = await api.get("/api/admin/logs", { params });
-        setLogs(r.data.logs);
-        setTotal(r.data.total);
+    const load = useCallback(async (signal: AbortSignal) => {
+        const params = { page, pageSize, keyword: keyword.trim(), level };
+        return (await api.get<{ logs: AuditLog[] | null; total: number; retentionDays: number }>(
+            "/api/admin/logs", { params, signal }
+        )).data;
     }, [page, keyword, level]);
+    const { data, error } = useQuery(load, 0, 200);
+    const logs = data?.logs ?? [];
+    const total = data?.total ?? 0;
+    const pages = Math.max(1, Math.ceil(total / pageSize));
 
     useEffect(() => {
-        void load();
-    }, [load]);
-
-    const pages = Math.max(1, Math.ceil(total / pageSize));
+        if (data) setPage(value => Math.min(value, pages));
+    }, [data, pages]);
 
     return (
         <div className="space-y-4">
@@ -62,9 +61,10 @@ export default function LogsPage() {
                     <option value="error">ERROR</option>
                 </select>
             </div>
+            {error && <p role="alert" className="text-red-700">{error}</p>}
             <Card>
                 <CardHeader>
-                    <CardTitle className="text-base">共 {total} 条（保留 30 天）</CardTitle>
+                    <CardTitle className="text-base">共 {total} 条{data ? `（保留 ${data.retentionDays} 天）` : ""}</CardTitle>
                 </CardHeader>
                 <CardContent>
                     <Table>
@@ -96,6 +96,11 @@ export default function LogsPage() {
                                     </TableRow>
                                 );
                             })}
+                            {logs.length === 0 && (
+                                <TableRow><TableCell colSpan={6} className="text-center text-muted-foreground">
+                                    {data ? "没有匹配的日志" : error ? "日志暂时不可用" : "正在加载…"}
+                                </TableCell></TableRow>
+                            )}
                         </TableBody>
                     </Table>
                     <div className="mt-4 flex items-center justify-between">

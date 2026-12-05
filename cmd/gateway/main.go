@@ -1,20 +1,17 @@
-// 内网代理聚合网关 · 入口
-// 用法：
-//
-//	gateway.exe                        # 前台运行（开发/调试）
-//	gateway.exe -config config.yaml
-//	gateway.exe -install               # 安装为 Windows 服务（开机自启+崩溃自重启）
-//	gateway.exe -uninstall             # 卸载 Windows 服务
 package main
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -22,132 +19,156 @@ import (
 	"github.com/jamcaaxian/egress-proxy-gateway/internal/app"
 	"github.com/jamcaaxian/egress-proxy-gateway/internal/config"
 	"github.com/jamcaaxian/egress-proxy-gateway/internal/svc"
+	"golang.org/x/term"
 )
 
 func main() {
 	cfgPath := flag.String("config", "config.yaml", "配置文件路径")
-	install := flag.Bool("install", false, "安装为 Windows 服务")
-	uninstall := flag.Bool("uninstall", false, "卸载 Windows 服务")
-	gencert := flag.Bool("gencert", false, "生成自签 HTTPS 证书（data/cert.pem + data/key.pem）")
+	install := flag.Bool("install", false, "安装或更新 Windows 服务")
+	uninstall := flag.Bool("uninstall", false, "停止并卸载 Windows 服务")
+	gencert := flag.Bool("gencert", false, "生成部署地址的自签 HTTPS 证书")
+	resetAdmin := flag.Bool("reset-admin", false, "在本机恢复 initial_username 指定的管理员")
+	check := flag.Bool("check-config", false, "检查 YAML 和启动参数")
 	flag.Parse()
-
-	// 生成自签证书
-	if *gencert {
-		cfg, err := config.Load(*cfgPath)
-		if err != nil {
-			log.Fatalf("配置加载失败: %v", err)
-		}
-		if err := generateSelfSignedCert(cfg.DataDir, cfg.Server.CertFile, cfg.Server.KeyFile); err != nil {
-			log.Fatalf("生成证书失败: %v", err)
-		}
-		fmt.Printf("自签证书已生成：%s / %s\n", cfg.Server.CertFile, cfg.Server.KeyFile)
-		fmt.Println("提示：内网客户端首次访问时需信任该证书（或浏览器确认安全例外）。")
-		return
-	}
-
-	// 安装/卸载服务
-	if *install {
-		if err := svc.Install(); err != nil {
-			log.Fatalf("安装服务失败: %v", err)
-		}
-		fmt.Println("服务安装成功：GatewayProxyService（可执行文件所在目录为工作目录）")
-		return
-	}
 	if *uninstall {
-		if err := svc.Uninstall(); err != nil {
-			log.Fatalf("卸载服务失败: %v", err)
-		}
+		fatalIf(svc.Uninstall())
 		fmt.Println("服务已卸载")
 		return
 	}
-
-	cfg, err := config.Load(*cfgPath)
-	if err != nil {
-		log.Fatalf("配置加载失败: %v", err)
-	}
-
-	// 服务模式：由 SCM 启动
-	if svc.IsWindowsService() {
-		appCtx, err := app.New(cfg)
-		if err != nil {
-			log.Fatalf("服务初始化失败: %v", err)
-		}
-		server := buildHTTPServer(appCtx, cfg)
-		err = svc.Run(&svc.App{
-			Start: func() error {
-				if err := appCtx.Start(); err != nil {
-					return err
-				}
-				go func() {
-					var serveErr error
-					if cfg.Server.HTTPSEnabled {
-						serveErr = server.ListenAndServeTLS(cfg.Server.CertFile, cfg.Server.KeyFile)
-					} else {
-						serveErr = server.ListenAndServe()
-					}
-					if serveErr != nil && serveErr != http.ErrServerClosed {
-						log.Printf("Web 服务异常: %v", serveErr)
-					}
-				}()
-				log.Printf("网关服务已启动（代理端口 %d / Web 端口 %d）", cfg.Proxy.Port, cfg.Server.WebPort)
-				return nil
-			},
-			Stop: func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				_ = server.Shutdown(ctx)
-				appCtx.Stop()
-			},
-		})
-		if err != nil {
-			log.Fatalf("服务运行失败: %v", err)
-		}
+	if !*install && !*gencert && !*resetAdmin && !*check && svc.IsWindowsService() {
+		fatalIf(runWindowsService(*cfgPath))
 		return
 	}
-
-	// 前台模式
-	runForeground(cfg)
-}
-
-// buildHTTPServer 组装 Web 服务
-func buildHTTPServer(svcApp *app.Service, cfg *config.Config) *http.Server {
-	return &http.Server{
-		Addr:    fmt.Sprintf("%s:%d", cfg.Server.Listen, cfg.Server.WebPort),
-		Handler: api.NewServer(svcApp).Handler(),
-	}
-}
-
-// runForeground 前台运行（开发/调试），Ctrl+C 优雅退出
-func runForeground(cfg *config.Config) {
-	appCtx, err := app.New(cfg)
-	if err != nil {
-		log.Fatalf("服务初始化失败: %v", err)
-	}
-	if err := appCtx.Start(); err != nil {
-		log.Fatalf("服务启动失败: %v", err)
-	}
-	server := buildHTTPServer(appCtx, cfg)
-	go func() {
-		log.Printf("Web 服务监听 %s:%d", cfg.Server.Listen, cfg.Server.WebPort)
-		log.Printf("代理端口 %d", cfg.Proxy.Port)
-		var serveErr error
-		if cfg.Server.HTTPSEnabled {
-			serveErr = server.ListenAndServeTLS(cfg.Server.CertFile, cfg.Server.KeyFile)
-		} else {
-			serveErr = server.ListenAndServe()
+	cfg, err := config.Load(*cfgPath)
+	fatalIf(err)
+	switch {
+	case *check:
+		fmt.Println("配置检查通过")
+	case *gencert:
+		fatalIf(generateSelfSignedCert(cfg))
+		fmt.Printf("证书已生成至 %s\n", cfg.Server.CertFile)
+	case *resetAdmin:
+		if cfg.Admin.InitialPassword == "" && term.IsTerminal(int(os.Stdin.Fd())) {
+			fmt.Fprint(os.Stderr, "输入新管理员密码（12 到 72 字节） ")
+			value, err := term.ReadPassword(int(os.Stdin.Fd()))
+			fmt.Fprintln(os.Stderr)
+			fatalIf(err)
+			cfg.Admin.InitialPassword = string(value)
 		}
-		if serveErr != nil && serveErr != http.ErrServerClosed {
-			log.Fatalf("Web 服务异常: %v", serveErr)
+		fatalIf(app.RecoverAdmin(cfg))
+		fmt.Println("管理员已恢复")
+	case *install:
+		fatalIf(svc.Install(*cfgPath, cfg))
+		fmt.Printf("服务 %s 已注册\n", svc.ServiceName)
+	default:
+		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer cancel()
+		process, err := startGateway(cfg)
+		fatalIf(err)
+		select {
+		case <-ctx.Done():
+			process.stop()
+		case err := <-process.done:
+			process.stop()
+			fatalIf(err)
+		}
+	}
+}
+
+func runWindowsService(path string) error {
+	var running *gateway
+	return svc.Run(&svc.App{
+		Start: func() (<-chan error, error) {
+			cfg, err := config.Load(path)
+			if err != nil {
+				return nil, err
+			}
+			running, err = startGateway(cfg)
+			if err != nil {
+				return nil, err
+			}
+			return running.done, nil
+		},
+		Stop: func() { running.stop() },
+	})
+}
+
+func fatalIf(err error) {
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+type gateway struct {
+	service *app.Service
+	server  *http.Server
+	done    chan error
+}
+
+// startGateway acquires both listeners and checks the TLS key before returning.
+func startGateway(cfg *config.Config) (*gateway, error) {
+	address := net.JoinHostPort(cfg.Server.Listen, strconv.Itoa(cfg.Server.WebPort))
+	var tlsConfig *tls.Config
+	if cfg.Server.HTTPSEnabled {
+		cert, err := tls.LoadX509KeyPair(cfg.Server.CertFile, cfg.Server.KeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("加载 HTTPS 证书失败: %w", err)
+		}
+		tlsConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	}
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return nil, fmt.Errorf("Web 端口监听失败: %w", err)
+	}
+	service, err := app.New(cfg)
+	if err != nil {
+		_ = listener.Close()
+		return nil, err
+	}
+	if err := service.Start(); err != nil {
+		_ = listener.Close()
+		service.Stop()
+		return nil, err
+	}
+	server := &http.Server{
+		Addr: address, Handler: api.NewServer(service).Handler(), TLSConfig: tlsConfig,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 40 * time.Second,
+		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10,
+	}
+	process := &gateway{service: service, server: server, done: make(chan error, 1)}
+	webDone := make(chan error, 1)
+	go func() {
+		var err error
+		if tlsConfig != nil {
+			err = server.ServeTLS(listener, "", "")
+		} else {
+			err = server.Serve(listener)
+		}
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
+		}
+		webDone <- err
+	}()
+	go func() {
+		select {
+		case err := <-webDone:
+			process.done <- err
+		case err := <-service.Kernel().Failures():
+			process.done <- err
 		}
 	}()
+	log.Printf("Web 服务监听 %s，代理已监听 %s:%d", address, cfg.Proxy.Listen, cfg.Proxy.Port)
+	return process, nil
+}
 
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	<-quit
-	log.Println("正在关闭...")
+func (g *gateway) stop() {
+	if g == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = server.Shutdown(ctx)
-	appCtx.Stop()
-	log.Println("已退出")
+	if err := g.server.Shutdown(ctx); err != nil {
+		_ = g.server.Close()
+	}
+	g.service.Stop()
 }

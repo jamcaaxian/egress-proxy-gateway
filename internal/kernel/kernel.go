@@ -1,303 +1,331 @@
-// Package kernel 封装 mihomo（Clash Meta）内核的进程内嵌。
-//
-// 依据调研结论（docs/research/tech-route-research.md）：
-//   - 启动走 hub.Parse（库化入口），并开启 route.SetEmbedMode(true)——
-//     该模式下 HTTP PUT/PATCH /configs 与 /restart 被禁用，热重载必须走进程内
-//     executor.ApplyConfig。
-//   - 实时监控直接读进程内 statistic 快照，不经 HTTP。
-//   - 不照抄 mihomo main.go 中对 net.DefaultResolver 的防御性改写。
+// Package kernel integrates mihomo's proxy adapters, connection handlers and statistics.
 package kernel
 
 import (
 	"context"
-	"crypto/tls"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net"
-	"net/http"
-	"net/url"
-	"strconv"
-	"strings"
+	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/config"
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/db"
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/netpolicy"
+	"github.com/metacubex/mihomo/adapter"
+	"github.com/metacubex/mihomo/adapter/outbound"
+	N "github.com/metacubex/mihomo/common/net"
+	"github.com/metacubex/mihomo/component/auth"
 	C "github.com/metacubex/mihomo/constant"
-	"github.com/metacubex/mihomo/hub"
-	"github.com/metacubex/mihomo/hub/executor"
-	"github.com/metacubex/mihomo/hub/route"
-	"github.com/metacubex/mihomo/log"
+	lauth "github.com/metacubex/mihomo/listener/auth"
+	lhttp "github.com/metacubex/mihomo/listener/http"
+	"github.com/metacubex/mihomo/listener/socks"
+	mlog "github.com/metacubex/mihomo/log"
+	"github.com/metacubex/mihomo/rules/common"
 	"github.com/metacubex/mihomo/tunnel"
 	"github.com/metacubex/mihomo/tunnel/statistic"
 )
 
-// ConnInfo 单条连接的监控快照
-type ConnInfo struct {
-	ID          string    `json:"id"`
-	SourceIP    string    `json:"sourceIP"`
-	SourcePort  uint16    `json:"sourcePort"`
-	DestHost    string    `json:"destHost"`
-	DestPort    uint16    `json:"destPort"`
-	Upload      int64     `json:"upload"`
-	Download    int64     `json:"download"`
-	Start       time.Time `json:"start"`
-	Rule        string    `json:"rule"`
-	RulePayload string    `json:"rulePayload"`
-	Chains      []string  `json:"chains"`
-}
+const dispatchName = "EGRESS-GATEWAY"
 
-// Snapshot 连接与流量快照
-type Snapshot struct {
-	UploadTotal   int64      `json:"uploadTotal"`
-	DownloadTotal int64      `json:"downloadTotal"`
-	Connections   []ConnInfo `json:"connections"`
-}
+// Route selects a node for an already validated destination and normalized source.
+type Route func(context.Context, *C.Metadata, bool) (C.Proxy, error)
 
-// Kernel mihomo 内核进程内封装
 type Kernel struct {
+	cfg        config.ProxyConfig
+	policy     *netpolicy.Policy
+	outbound   *netpolicy.Policy
+	route      Route
+	tcp        net.Listener
+	udp        net.PacketConn
+	auth       auth.AuthStore
+	running    atomic.Bool
+	failures   chan error
+	wg         sync.WaitGroup
 	mu         sync.Mutex
-	started    bool
-	controller string
-	secret     string
-	homeDir    string
-	logEntries chan string // mihomo 日志转发通道（缓冲，消费者为空则丢弃）
+	conns      map[net.Conn]struct{}
+	udpClients map[netip.Addr]int
 }
 
-// New 创建内核封装。homeDir 为 mihomo 数据目录（cache.db、geo 文件等落盘位置）。
-func New(controllerAddr, secret, homeDir string) *Kernel {
-	return &Kernel{
-		controller: controllerAddr,
-		secret:     secret,
-		homeDir:    homeDir,
-		logEntries: make(chan string, 256),
+var activeKernel atomic.Pointer[Kernel]
+var initializeTunnel sync.Once
+
+func New(cfg config.ProxyConfig, policy, upstream *netpolicy.Policy, level string, route Route) *Kernel {
+	initializeTunnel.Do(func() {
+		mlog.SetLevel(mlog.LogLevelMapping[level])
+		tunnel.SetMode(tunnel.Rule)
+		base := outbound.NewBase(outbound.BaseOption{Name: dispatchName, Type: C.Compatible, UDP: true})
+		router := adapter.NewProxy(&dispatcher{Base: base})
+		tunnel.UpdateProxies(map[string]C.Proxy{
+			dispatchName: router,
+			"DIRECT":     Direct(),
+			"REJECT":     Reject(),
+		}, nil)
+		tunnel.UpdateRules([]C.Rule{common.NewMatch(dispatchName)}, nil, nil)
+	})
+	var authenticator auth.Authenticator
+	if cfg.Username != "" {
+		authenticator = auth.NewAuthenticator([]auth.AuthUser{{User: cfg.Username, Pass: cfg.Password}})
 	}
+	return &Kernel{cfg: cfg, policy: policy, outbound: upstream, route: route,
+		auth: lauth.NewAuthStore(authenticator), failures: make(chan error, 1),
+		conns: make(map[net.Conn]struct{}), udpClients: make(map[netip.Addr]int)}
 }
 
-// Start 用给定 Clash YAML 配置启动内核。
-// 首次启动等价于 mihomo 官方 main.go 的 hub.Parse 路径。
-func (k *Kernel) Start(configYAML []byte) error {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if k.started {
-		return fmt.Errorf("内核已启动")
-	}
-	route.SetEmbedMode(true)
-	// 将 mihomo 的 cache.db / geo 等数据重定向到我们自己的 data 目录，
-	// 避免写入用户主目录 ~/.config/mihomo
-	if k.homeDir != "" {
-		C.SetHomeDir(k.homeDir)
-	}
-	k.forwardLogs()
-	if err := hub.Parse(configYAML,
-		hub.WithExternalController(k.controller),
-		hub.WithSecret(k.secret),
-	); err != nil {
-		return fmt.Errorf("内核启动失败: %w", err)
-	}
-	k.started = true
-	return nil
-}
+var directProxy = adapter.NewProxy(outbound.NewDirect())
+var rejectProxy = adapter.NewProxy(outbound.NewReject())
 
-// Apply 热重载：先解析校验，再进程内应用。
-// force=false 不重建监听器（存量连接不断）；端口/监听参数变更时用 force=true。
-func (k *Kernel) Apply(configYAML []byte, force bool) error {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if !k.started {
-		return fmt.Errorf("内核未启动")
-	}
-	if _, err := executor.ParseWithBytes(configYAML); err != nil {
-		return fmt.Errorf("配置解析失败: %w", err)
-	}
-	cfg, err := executor.ParseWithBytes(configYAML)
+func Direct() C.Proxy { return directProxy }
+func Reject() C.Proxy { return rejectProxy }
+
+// CompileNode parses an adapter in isolation. Runtime changes publish new
+// routing state while mihomo's global listener and resolver config stay fixed.
+func (k *Kernel) CompileNode(n *db.Node) (C.Proxy, error) {
+	params, err := db.NodeParams(n)
 	if err != nil {
-		return fmt.Errorf("配置解析失败: %w", err)
+		return nil, fmt.Errorf("节点 %q 参数不是有效 JSON", n.Name)
 	}
-	executor.ApplyConfig(cfg, force)
+	if params == nil {
+		params = map[string]any{}
+	}
+	switch n.Protocol {
+	case "ss", "ssr", "vmess", "vless", "trojan", "hysteria", "hysteria2", "socks5", "http",
+		"tuic", "ssh", "anytls", "snell", "wireguard", "mieru", "sudoku", "shadowquic", "trusttunnel", "masque":
+	default:
+		return nil, fmt.Errorf("节点 %q 的协议不受支持", n.Name)
+	}
+	if _, err := netip.ParseAddr(n.Server); err == nil && !k.outbound.Allowed(config.RemoteIP(n.Server)) {
+		return nil, fmt.Errorf("节点 %q 的服务器地址受出站策略限制", n.Name)
+	}
+	params["name"], params["type"], params["server"], params["port"] = n.Name, n.Protocol, n.Server, n.Port
+	if value, ok := params["dialer-proxy"]; ok && value != "" && value != nil {
+		return nil, fmt.Errorf("节点 %q 使用了网关不支持的独立链式拨号配置", n.Name)
+	}
+	delete(params, "dialer-proxy")
+	proxy, err := adapter.ParseProxy(params, adapter.WithDialerForAPI(k.outbound))
+	if err != nil {
+		return nil, fmt.Errorf("节点 %q 的 %s 参数无效", n.Name, n.Protocol)
+	}
+	return proxy, nil
+}
+
+func (k *Kernel) Start() error {
+	address := net.JoinHostPort(k.cfg.Listen, fmt.Sprint(k.cfg.Port))
+	tcp, err := net.Listen("tcp", address)
+	if err != nil {
+		return fmt.Errorf("监听代理 TCP 失败: %w", err)
+	}
+	if !activeKernel.CompareAndSwap(nil, k) {
+		_ = tcp.Close()
+		return errors.New("代理内核已启动")
+	}
+	if k.cfg.AllowUDP {
+		udp, err := net.ListenPacket("udp", tcp.Addr().String())
+		if err != nil {
+			_ = tcp.Close()
+			activeKernel.CompareAndSwap(k, nil)
+			return fmt.Errorf("监听代理 UDP 失败: %w", err)
+		}
+		k.udp = udp
+	}
+	k.tcp = tcp
+	tunnel.OnRunning()
+	k.running.Store(true)
+	k.wg.Go(k.accept)
+	if k.udp != nil {
+		k.wg.Go(k.readUDP)
+	}
 	return nil
 }
 
-// Validate 仅校验配置（不应用）。供规则/配置保存前的预校验。
-func (k *Kernel) Validate(configYAML []byte) error {
-	_, err := executor.ParseWithBytes(configYAML)
-	return err
+func (k *Kernel) Accepts(ip netip.Addr) bool {
+	if len(k.cfg.ClientCIDRs) == 0 {
+		return ip.IsLoopback()
+	}
+	return config.InPrefixes(ip, k.cfg.ClientCIDRs)
 }
 
-// Stop 优雅关闭内核
-func (k *Kernel) Stop() {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if !k.started {
+func (k *Kernel) accept() {
+	for {
+		conn, err := k.tcp.Accept()
+		if err != nil {
+			k.listenerFailed("TCP", err)
+			return
+		}
+		if !k.Accepts(config.RemoteIP(conn.RemoteAddr().String())) {
+			_ = conn.Close()
+			continue
+		}
+		k.mu.Lock()
+		if !k.running.Load() || len(k.conns) >= 4096 {
+			k.mu.Unlock()
+			_ = conn.Close()
+			continue
+		}
+		k.conns[conn] = struct{}{}
+		k.mu.Unlock()
+		k.wg.Go(func() { k.handle(conn) })
+	}
+}
+
+func (k *Kernel) listenerFailed(network string, err error) {
+	if k.running.CompareAndSwap(true, false) {
+		k.failures <- fmt.Errorf("代理 %s 监听意外停止: %w", network, err)
+	}
+}
+
+func (k *Kernel) Failures() <-chan error { return k.failures }
+
+func (k *Kernel) handle(conn net.Conn) {
+	defer func() {
+		_ = conn.Close()
+		k.mu.Lock()
+		delete(k.conns, conn)
+		k.mu.Unlock()
+	}()
+	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+	buf := N.NewBufferedConn(conn)
+	head, err := buf.Peek(1)
+	if err != nil {
 		return
 	}
-	executor.Shutdown()
-	k.started = false
+	in := inboundTunnel{k}
+	switch head[0] {
+	case 4:
+		socks.HandleSocks4(buf, in, k.auth)
+	case 5:
+		k.serveSOCKS5(buf, in)
+	default:
+		lhttp.HandleConn(buf, in, k.auth)
+	}
 }
 
-// Started 是否已启动
-func (k *Kernel) Started() bool {
+func (k *Kernel) allowedUDP(ip netip.Addr) bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return k.started
+	return k.running.Load() && k.udpClients[ip.Unmap()] > 0
 }
 
-// forwardLogs 将 mihomo 日志转发到 logEntries（非阻塞）
-func (k *Kernel) forwardLogs() {
-	sub := log.Subscribe()
-	go func() {
-		for ev := range sub {
-			select {
-			case k.logEntries <- fmt.Sprintf("%s %s", strings.ToUpper(ev.Type()), ev.Payload):
-			default:
-			}
+func (k *Kernel) Stop() {
+	if k.tcp == nil {
+		return
+	}
+	k.running.Store(false)
+	tunnel.OnSuspend()
+	_ = k.tcp.Close()
+	if k.udp != nil {
+		_ = k.udp.Close()
+	}
+	k.mu.Lock()
+	for conn := range k.conns {
+		_ = conn.Close()
+	}
+	k.mu.Unlock()
+	k.wg.Wait()
+	for _, conn := range statistic.DefaultManager.Snapshot().Connections {
+		if live := statistic.DefaultManager.Get(conn.UUID.String()); live != nil {
+			_ = live.Close()
 		}
-	}()
+	}
+	activeKernel.CompareAndSwap(k, nil)
 }
 
-// LogEntries 返回日志转发通道（只读）
-func (k *Kernel) LogEntries() <-chan string { return k.logEntries }
+func (k *Kernel) Started() bool { return k.running.Load() }
 
-// DialViaNode 通过指定节点拨号到 host:port。
-// 供健康检查/出口 IP 探测使用：经具体节点建连而非按规则路由。
-func (k *Kernel) DialViaNode(ctx context.Context, nodeName, host string, port uint16) (net.Conn, error) {
-	proxies := tunnel.Proxies()
-	p, ok := proxies[nodeName]
-	if !ok {
-		return nil, fmt.Errorf("节点 %s 不在内核代理表中", nodeName)
-	}
-	meta := &C.Metadata{
-		NetWork: C.TCP,
-		Type:    C.HTTP,
-		Host:    host,
-		DstPort: port,
-	}
-	return p.DialContext(ctx, meta)
+type inboundTunnel struct {
+	k *Kernel
 }
 
-// ProbeNode 经指定节点探测目标 URL，返回延迟(ms)与出口 IP。
-// 出口 IP 从响应体解析：支持裸 IP 文本与 {"ip":"..."} JSON。
-func (k *Kernel) ProbeNode(ctx context.Context, nodeName, probeURL string, timeout time.Duration) (latencyMS int, exitIP string, err error) {
-	u, err := url.Parse(probeURL)
-	if err != nil {
-		return 0, "", fmt.Errorf("探测目标非法: %w", err)
+func (i inboundTunnel) HandleTCPConn(conn net.Conn, metadata *C.Metadata) {
+	if !i.k.Started() {
+		_ = conn.Close()
+		return
 	}
-	host := u.Hostname()
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			_, portStr, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			p, err := strconv.Atoi(portStr)
-			if err != nil {
-				return nil, err
-			}
-			return k.DialViaNode(ctx, nodeName, host, uint16(p))
-		},
-		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
-		DisableKeepAlives: true,
-	}
-	client := &http.Client{Transport: transport}
-	defer client.CloseIdleConnections()
-
-	start := time.Now()
-	resp, err := client.Do((&http.Request{
-		Method: http.MethodGet,
-		URL:    u,
-		Header: http.Header{"User-Agent": []string{"gateway-probe/1.0"}},
-	}).WithContext(ctx))
-	if err != nil {
-		return 0, "", fmt.Errorf("经节点 %s 探测失败: %w", nodeName, err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1024))
-	latencyMS = int(time.Since(start) / time.Millisecond)
-	if err != nil {
-		return latencyMS, "", err
-	}
-	if resp.StatusCode >= 400 {
-		return latencyMS, "", fmt.Errorf("探测目标返回状态 %d", resp.StatusCode)
-	}
-	// 出口 IP 尽力解析：探测目标若为 204/纯连通性目标（如 gstatic generate_204）
-	// 响应体不含 IP，此时不视为错误，仅返回空串（连通性判定只看状态码）。
-	return latencyMS, parseExitIP(body), nil
+	_ = conn.SetDeadline(time.Time{})
+	tunnel.Tunnel.HandleTCPConn(conn, metadata)
 }
 
-// Snapshot 读取进程内连接与流量快照
-func (k *Kernel) Snapshot() *Snapshot {
-	if !k.Started() {
-		return &Snapshot{}
+func (i inboundTunnel) HandleUDPPacket(packet C.UDPPacket, metadata *C.Metadata) {
+	if !i.k.allowedUDP(metadata.SrcIP) {
+		packet.Drop()
+		return
 	}
-	stat := statistic.DefaultManager.Snapshot()
-	snap := &Snapshot{
-		UploadTotal:   stat.UploadTotal,
-		DownloadTotal: stat.DownloadTotal,
-		Connections:   make([]ConnInfo, 0, len(stat.Connections)),
+	tunnel.Tunnel.HandleUDPPacket(udpFlow{packet, i.k, metadata.SrcIP, metadata.RemoteAddress()}, metadata)
+}
+
+func (i inboundTunnel) NatTable() C.NatTable { return tunnel.Tunnel.NatTable() }
+
+type dispatcher struct{ *outbound.Base }
+
+func (*dispatcher) DialContext(ctx context.Context, meta *C.Metadata) (C.Conn, error) {
+	proxy, destination, _, err := dispatch(ctx, meta)
+	if err != nil {
+		return nil, err
 	}
-	for _, c := range stat.Connections {
-		ci := ConnInfo{
-			ID:          c.UUID.String(),
-			Upload:      c.UploadTotal.Load(),
-			Download:    c.DownloadTotal.Load(),
-			Start:       c.Start,
-			Rule:        c.Rule,
-			RulePayload: c.RulePayload,
-			Chains:      c.Chain,
+	return proxy.DialContext(ctx, destination)
+}
+
+func (*dispatcher) ListenPacketContext(ctx context.Context, meta *C.Metadata) (C.PacketConn, error) {
+	proxy, destination, policy, err := dispatch(ctx, meta)
+	if err != nil {
+		return nil, err
+	}
+	if !proxy.SupportUDP() {
+		return nil, errors.New("所选路由不支持 UDP")
+	}
+	pc, err := proxy.ListenPacketContext(ctx, destination)
+	if err != nil {
+		return nil, err
+	}
+	meta.DstIP = destination.DstIP
+	return &destinationPackets{PacketConn: pc, policy: policy}, nil
+}
+
+func dispatch(ctx context.Context, meta *C.Metadata) (C.Proxy, *C.Metadata, *netpolicy.Policy, error) {
+	k := activeKernel.Load()
+	if k == nil || !k.Started() {
+		return nil, nil, nil, errors.New("代理内核未启动")
+	}
+	m := meta.Clone()
+	m.SrcIP = m.SrcIP.WithZone("").Unmap()
+	if err := resolveDestination(ctx, k.policy, m); err != nil {
+		return nil, nil, nil, err
+	}
+	selected, err := k.route(ctx, m, k.policy.Direct(m.DstIP))
+	m.Host = "" // Dial the validated address even when the client supplied a host name.
+	return selected, m, k.policy, err
+}
+
+func resolveDestination(ctx context.Context, policy *netpolicy.Policy, m *C.Metadata) error {
+	host := m.Host
+	if host == "" {
+		if !m.DstIP.IsValid() {
+			return netpolicy.ErrDestination
 		}
-		if m := c.Metadata; m != nil {
-			ci.SourceIP = m.SrcIP.String()
-			ci.SourcePort = m.SrcPort
-			ci.DestPort = m.DstPort
-			if m.Host != "" {
-				ci.DestHost = m.Host
-			} else {
-				ci.DestHost = m.DstIP.String()
-			}
-		}
-		snap.Connections = append(snap.Connections, ci)
+		host = m.DstIP.String()
 	}
-	return snap
+	addrs, err := policy.Resolve(ctx, host)
+	if err != nil {
+		return err
+	}
+	m.DstIP = addrs[0]
+	return nil
 }
 
-// TrafficNow 当前每秒上下行速率（字节/秒）
-func (k *Kernel) TrafficNow() (up, down int64) {
-	if !k.Started() {
-		return 0, 0
-	}
-	return statistic.DefaultManager.Now()
+type destinationPackets struct {
+	C.PacketConn
+	policy *netpolicy.Policy
 }
 
-// TrafficTotal 累计上下行流量
-func (k *Kernel) TrafficTotal() (up, down int64) {
-	if !k.Started() {
-		return 0, 0
-	}
-	return statistic.DefaultManager.Total()
+func (c *destinationPackets) ResolveUDP(ctx context.Context, meta *C.Metadata) error {
+	return resolveDestination(ctx, c.policy, meta)
 }
 
-// NodeNames 内核代理表中的节点名列表
-func (k *Kernel) NodeNames() []string {
-	names := make([]string, 0, len(tunnel.Proxies()))
-	for name := range tunnel.Proxies() {
-		names = append(names, name)
+func (c *destinationPackets) WriteTo(payload []byte, addr net.Addr) (int, error) {
+	if addr == nil || !c.policy.Allowed(config.RemoteIP(addr.String())) {
+		return 0, netpolicy.ErrDestination
 	}
-	return names
-}
-
-// parseExitIP 从探测响应体提取 IP
-func parseExitIP(body []byte) string {
-	s := strings.TrimSpace(string(body))
-	var v struct {
-		IP string `json:"ip"`
-	}
-	if err := json.Unmarshal(body, &v); err == nil && net.ParseIP(strings.TrimSpace(v.IP)) != nil {
-		return strings.TrimSpace(v.IP)
-	}
-	if ip := net.ParseIP(s); ip != nil {
-		return s
-	}
-	return ""
+	return c.PacketConn.WriteTo(payload, addr)
 }

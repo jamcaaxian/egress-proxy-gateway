@@ -1,409 +1,438 @@
-// Package app 是控制面编排层：把 config / db / kernel / balancer / session /
-// rules / audit 组装为可运行的服务，并承载后台调度（健康检查、订阅更新、
-// 会话与日志清理、连接计数刷新）与规则热重载。
+// Package app coordinates persistent configuration, routing, probes and administration.
 package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"path/filepath"
+	"log"
+	"net/netip"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/adminauth"
 	"github.com/jamcaaxian/egress-proxy-gateway/internal/audit"
 	"github.com/jamcaaxian/egress-proxy-gateway/internal/balancer"
 	"github.com/jamcaaxian/egress-proxy-gateway/internal/config"
 	"github.com/jamcaaxian/egress-proxy-gateway/internal/db"
 	"github.com/jamcaaxian/egress-proxy-gateway/internal/kernel"
+	"github.com/jamcaaxian/egress-proxy-gateway/internal/netpolicy"
 	"github.com/jamcaaxian/egress-proxy-gateway/internal/rules"
-	"github.com/jamcaaxian/egress-proxy-gateway/internal/session"
-
-	"golang.org/x/crypto/bcrypt"
+	C "github.com/metacubex/mihomo/constant"
 )
 
-// Service 控制面主服务
+var (
+	ErrNoNode        = errors.New("当前没有可用节点")
+	ErrCooldown      = errors.New("切换过于频繁，请稍后再试")
+	ErrNoAlternative = errors.New("没有其他可用节点")
+	ErrNotFound      = errors.New("记录不存在")
+	ErrHealthRunning = errors.New("一轮健康检查正在进行")
+)
+
 type Service struct {
 	cfg      *config.Config
 	store    *db.Store
 	kernel   *kernel.Kernel
-	balancer *balancer.Assigner
-	sessions *session.Manager
 	audit    *audit.Logger
-	settings *Settings
+	outbound *netpolicy.Policy
 
-	gatewayIP  string
-	rebuildMu  sync.Mutex
-	rebuildDeb *time.Timer
+	mu          sync.Mutex // Serializes configuration commits with assignment and routing.
+	state       *routingState
+	employees   map[netip.Addr]*db.Session
+	touched     map[string]time.Time
+	lastSwitch  map[netip.Addr]time.Time
+	reserved    map[int64]int
+	healthWake  chan struct{}
+	exitWake    chan struct{}
+	subWake     chan struct{}
+	healthRun   chan struct{}
+	healthRound atomic.Uint64
+	importMu    sync.Mutex
+	metrics     atomic.Pointer[Metrics]
 
-	connMu     sync.RWMutex
-	connCounts map[int64]int // nodeID → 当前连接数（每 2s 刷新）
-
-	probeRotate int // 探测目标轮换游标
-
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+	stopOnce sync.Once
 }
 
-// New 组装服务（打开数据库、初始化内核与分配器、播种初始管理员）
+type routingState struct {
+	settings   Settings
+	nodes      []*db.Node
+	byID       map[int64]*db.Node
+	byName     map[string]*db.Node
+	online     []*db.Node
+	onlineUDP  []*db.Node
+	adapters   map[int64]C.Proxy
+	rules      []C.Rule
+	ruleText   string
+	ruleError  error
+	nodeErrors map[int64]string
+}
+
 func New(cfg *config.Config) (*Service, error) {
-	// data 目录绝对化，避免受工作目录影响
-	if abs, err := filepath.Abs(cfg.DataDir); err == nil {
-		cfg.DataDir = abs
+	if err := cfg.Validate(); err != nil {
+		return nil, err
 	}
 	store, err := db.Open(cfg.DataDir)
 	if err != nil {
 		return nil, err
 	}
-	svc := &Service{
-		cfg:        cfg,
-		store:      store,
-		kernel:     kernel.New(cfg.Proxy.ControllerAddr, cfg.Proxy.ControllerSecret, cfg.DataDir),
-		audit:      audit.New(store),
-		sessions:   session.New(store),
-		connCounts: make(map[int64]int),
-	}
-	svc.balancer = balancer.New(balancer.Options{
-		Alpha: cfg.Balancer.Alpha,
-		Beta:  cfg.Balancer.Beta,
-		Gamma: cfg.Balancer.Gamma,
-	}, time.Duration(cfg.Balancer.SwitchCooldownSeconds)*time.Second)
-
-	// 系统设置（DB 覆盖默认值）
-	svc.settings, err = loadSettings(store, cfg)
+	svc, err := newService(cfg, store)
 	if err != nil {
-		store.Close()
-		return nil, err
-	}
-	svc.applySettingsToBalancer()
-
-	if err := svc.seedAdmin(); err != nil {
-		store.Close()
+		_ = store.Close()
 		return nil, err
 	}
 	return svc, nil
 }
 
-// Store 暴露存储（供 API 层使用）
-func (s *Service) Store() *db.Store { return s.store }
-
-// Kernel 暴露内核
-func (s *Service) Kernel() *kernel.Kernel { return s.kernel }
-
-// Sessions 暴露会话管理器
-func (s *Service) Sessions() *session.Manager { return s.sessions }
-
-// Audit 暴露审计日志器
-func (s *Service) Audit() *audit.Logger { return s.audit }
-
-// Settings 暴露系统设置
-func (s *Service) Settings() *Settings { return s.settings }
-
-// GatewayIP 网关自身内网 IP（供前端注入与直连白名单）
-func (s *Service) GatewayIP() string { return s.gatewayIP }
-
-// ProxyPort 代理监听端口
-func (s *Service) ProxyPort() int { return s.cfg.Proxy.Port }
-
-// seedAdmin 首次启动播种初始管理员
-func (s *Service) seedAdmin() error {
-	n, err := s.store.CountEnabledAdmins()
+func newService(cfg *config.Config, store *db.Store) (*Service, error) {
+	destinations, err := netpolicy.New(cfg.Proxy.DirectCIDRs)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if n > 0 {
-		return nil
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(s.cfg.Admin.InitialPassword), bcrypt.DefaultCost)
+	upstream, err := netpolicy.New(cfg.Outbound.PrivateCIDRs)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return s.store.CreateAdmin(&db.Admin{
-		Username:     s.cfg.Admin.InitialUsername,
-		PasswordHash: string(hash),
-		Role:         "admin",
-		Enabled:      true,
-	})
+	s := &Service{
+		cfg: cfg, store: store, audit: audit.New(store), outbound: upstream,
+		lastSwitch: make(map[netip.Addr]time.Time), touched: make(map[string]time.Time),
+		healthRun: make(chan struct{}, 1), healthWake: make(chan struct{}, 1), exitWake: make(chan struct{}, 1), subWake: make(chan struct{}, 1),
+	}
+	settings, err := loadSettings(store, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.seedAdmin(); err != nil {
+		return nil, err
+	}
+	s.kernel = kernel.New(cfg.Proxy, destinations, upstream, cfg.Log.Level, s.route)
+	state, err := s.prepareState(store, settings, nil)
+	if err != nil {
+		return nil, err
+	}
+	if state.ruleError != nil {
+		s.audit.Warn("system", "rules_load", "旧版规则无效，代理拒绝流量直到管理员修正规则")
+	}
+	for _, detail := range state.nodeErrors {
+		s.audit.Warn("system", "node_load", detail)
+	}
+	employees, err := store.ListSessions()
+	if err != nil {
+		return nil, err
+	}
+	s.state = state
+	s.employees = mapEmployees(employees)
+	s.reserved = assignmentCounts(s.employees)
+	return s, nil
 }
 
-// Start 启动服务：解析网关 IP → 生成并启动内核 → 启动调度器
-func (s *Service) Start() error {
-	s.gatewayIP = detectGatewayIP()
+func (s *Service) Store() *db.Store       { return s.store }
+func (s *Service) Kernel() *kernel.Kernel { return s.kernel }
+func (s *Service) Audit() *audit.Logger   { return s.audit }
+func (s *Service) GatewayIP() string      { return s.cfg.AdvertisedProxyHost() }
+func (s *Service) ProxyPort() int         { return s.cfg.Proxy.Port }
+func (s *Service) AdminTTL() time.Duration {
+	return time.Duration(s.cfg.Session.AdminExpireHours) * time.Hour
+}
+func (s *Service) LogRetentionDays() int { return s.Settings().LogRetentionDays }
+func (s *Service) AllowsAdmin(ip netip.Addr) bool {
+	return config.InPrefixes(ip, s.cfg.Server.AdminCIDRs)
+}
+func (s *Service) AllowsEmployee(ip netip.Addr) bool {
+	// A local operator can use the setup page before opening the client network.
+	return ip.IsLoopback() || s.kernel.Accepts(ip)
+}
+func (s *Service) TrustsProxy(ip netip.Addr) bool {
+	return config.InPrefixes(ip, s.cfg.Server.TrustedProxyCIDRs)
+}
+func (s *Service) AllowsHTTPProbes() bool { return s.cfg.Outbound.AllowHTTP }
 
-	yaml, err := s.buildConfigYAML()
+// NodeStates returns the published node and configuration state together.
+func (s *Service) NodeStates() ([]*db.Node, map[int64]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.nodes, s.state.nodeErrors
+}
+
+func (s *Service) seedAdmin() error {
+	admins, err := s.store.ListAdmins()
 	if err != nil {
-		return fmt.Errorf("生成初始配置失败: %w", err)
-	}
-	if err := s.kernel.Start(yaml); err != nil {
 		return err
 	}
-	s.audit.Info("system", "service_start", fmt.Sprintf("网关启动，代理端口 %d", s.cfg.Proxy.Port))
-
-	ctx, cancel := context.WithCancel(context.Background())
-	s.cancel = cancel
-	s.wg.Add(1)
-	go s.runSchedulers(ctx)
+	if len(admins) == 0 {
+		if err := recoverAdmin(s.store, s.cfg.Admin); err != nil {
+			return fmt.Errorf("首次启动需要设置 EGRESS_GATEWAY_ADMIN_PASSWORD: %w", err)
+		}
+		return nil
+	}
+	strong := 0
+	var legacy []*db.Admin
+	for _, admin := range admins {
+		if !admin.Enabled || admin.Role != "admin" {
+			continue
+		}
+		if adminauth.LegacyDefault(admin.PasswordHash) {
+			legacy = append(legacy, admin)
+		} else {
+			strong++
+		}
+	}
+	if strong == 0 {
+		if len(legacy) != 0 && s.cfg.Admin.InitialPassword != "" {
+			for _, account := range legacy {
+				if account.Username == s.cfg.Admin.InitialUsername {
+					if err := recoverAdmin(s.store, s.cfg.Admin); err != nil {
+						return err
+					}
+					strong++
+					break
+				}
+			}
+		}
+		if strong == 0 {
+			return errors.New("没有安全且启用的管理员，请使用 -reset-admin 恢复")
+		}
+	}
+	for _, account := range legacy {
+		current, err := s.store.GetAdmin(account.ID)
+		if err != nil {
+			return err
+		}
+		if current.AuthVersion == account.AuthVersion {
+			disabled := false
+			if err := s.store.ChangeAdmin(context.Background(), account.ID, nil, &disabled, false); err != nil {
+				return err
+			}
+			s.audit.Warn("system", "admin_legacy_disabled", "已停用仍使用旧版默认口令的管理员 "+account.Username)
+		}
+	}
 	return nil
 }
 
-// Stop 停止服务
-func (s *Service) Stop() {
-	if s.cancel != nil {
-		s.cancel()
-	}
-	s.wg.Wait()
-	// 停止未触发的定时重建；若重建已在执行，等其完成后再关库
-	s.rebuildMu.Lock()
-	if s.rebuildDeb != nil {
-		s.rebuildDeb.Stop()
-	}
-	s.rebuildMu.Unlock()
-	s.kernel.Stop()
-	_ = s.store.Close()
-}
-
-// runSchedulers 后台调度：连接计数、健康检查、订阅更新、清理
-func (s *Service) runSchedulers(ctx context.Context) {
-	defer s.wg.Done()
-
-	connTicker := time.NewTicker(2 * time.Second)
-	healthTicker := time.NewTicker(s.healthInterval())
-	subTicker := time.NewTicker(time.Duration(s.settings.AutoUpdateMinutes) * time.Minute)
-	cleanTicker := time.NewTicker(1 * time.Hour)
-	defer connTicker.Stop()
-	defer healthTicker.Stop()
-	defer subTicker.Stop()
-	defer cleanTicker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-connTicker.C:
-			s.refreshConnCounts()
-		case <-healthTicker.C:
-			s.healthCheckOnce(ctx)
-		case <-subTicker.C:
-			s.autoUpdateSubscriptions()
-		case <-cleanTicker.C:
-			s.cleanupOnce()
-		}
-	}
-}
-
-// ============ 规则构建与热重载 ============
-
-// buildConfigYAML 从当前 DB 状态生成完整 Clash 配置
-func (s *Service) buildConfigYAML() ([]byte, error) {
-	nodes, err := s.store.ListEnabledNodes()
-	if err != nil {
-		return nil, err
-	}
-	rule, _ := s.store.GetRule()
-	adminText := ""
-	if rule != nil {
-		adminText = rule.Content
-	}
-	sess, err := s.store.ListSessions()
-	if err != nil {
-		return nil, err
-	}
-	sessionRules := make([]rules.SessionRule, 0, len(sess))
-	for _, ss := range sess {
-		node, err := s.store.GetNode(ss.NodeID)
-		if err != nil || node == nil {
-			continue
-		}
-		if !node.Enabled || node.Maintain {
-			continue
-		}
-		sessionRules = append(sessionRules, rules.SessionRule{ClientIP: ss.ClientIP, NodeName: node.Name})
-	}
-	b := &rules.Builder{
-		MixedPort:     s.cfg.Proxy.Port,
-		LogLevel:      s.cfg.Log.Level,
-		AllowLan:      true,
-		Nodes:         nodes,
-		AdminRuleText: adminText,
-		SessionRules:  sessionRules,
-		Fallback:      s.settings.Fallback,
-		GatewayIP:     s.gatewayIP,
-	}
-	return b.Build()
-}
-
-// RebuildConfig 立即重建配置并热重载（force=false）
-func (s *Service) RebuildConfig() error {
-	s.rebuildMu.Lock()
-	defer s.rebuildMu.Unlock()
-	yaml, err := s.buildConfigYAML()
+func RecoverAdmin(cfg *config.Config) error {
+	store, err := db.Open(cfg.DataDir)
 	if err != nil {
 		return err
 	}
-	return s.kernel.Apply(yaml, false)
+	defer store.Close()
+	if err := recoverAdmin(store, cfg.Admin); err != nil {
+		return err
+	}
+	return store.AddAuditLog("warn", "local", "admin_recover", "本机恢复管理员 "+cfg.Admin.InitialUsername, "success")
 }
 
-// ScheduleRebuild 合并短时间内的多次变更，去抖后重建
-func (s *Service) ScheduleRebuild() {
-	s.rebuildMu.Lock()
-	defer s.rebuildMu.Unlock()
-	if s.rebuildDeb != nil {
-		s.rebuildDeb.Stop()
+func recoverAdmin(store *db.Store, setup config.AdminConfig) error {
+	if !adminauth.ValidUsername(setup.InitialUsername) {
+		return errors.New("管理员用户名必须为 1 到 64 字节且不含空白或控制字符")
 	}
-	s.rebuildDeb = time.AfterFunc(500*time.Millisecond, func() {
-		if err := s.RebuildConfig(); err != nil {
-			s.audit.Warn("system", "config_reload", "热重载失败: "+err.Error())
+	hash, err := adminauth.Hash(setup.InitialPassword)
+	if err != nil {
+		return err
+	}
+	return store.RecoverAdmin(setup.InitialUsername, hash)
+}
+
+func (s *Service) Start() error {
+	if err := s.kernel.Start(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
+	s.wg.Go(func() { s.runHealth(ctx) })
+	s.wg.Go(func() { s.runExitProbes(ctx) })
+	s.wg.Go(func() { s.runSubscriptions(ctx) })
+	s.wg.Go(func() { s.runMaintenance(ctx) })
+	s.audit.Info("system", "service_start", fmt.Sprintf("网关开始监听代理端口 %d", s.cfg.Proxy.Port))
+	return nil
+}
+
+func (s *Service) Stop() {
+	s.stopOnce.Do(func() {
+		if s.cancel != nil {
+			s.cancel()
 		}
+		s.kernel.Stop()
+		s.wg.Wait()
+		s.mu.Lock()
+		if err := s.flushTouches(); err != nil {
+			log.Printf("保存员工活跃时间失败: %v", err)
+		}
+		s.mu.Unlock()
+		_ = s.store.Close()
 	})
 }
 
-// ============ 连接计数 ============
-
-// refreshConnCounts 从内核快照 + 会话表计算各节点连接数；
-// 同时为新出现的源 IP 自动分配节点（PRD「新员工首次访问网关 → 自动分配」）。
-func (s *Service) refreshConnCounts() {
-	snap := s.kernel.Snapshot()
-	counts := make(map[int64]int)
-	seen := make(map[string]bool)
-	for _, c := range snap.Connections {
-		if c.SourceIP == "" {
-			continue
-		}
-		sess, err := s.store.GetSession(c.SourceIP)
-		if err != nil {
-			continue
-		}
-		if sess != nil {
-			counts[sess.NodeID]++
-			_ = s.sessions.Touch(c.SourceIP)
-			continue
-		}
-		// 新员工：自动分配（去重，同一周期内只处理一次）
-		if seen[c.SourceIP] {
-			continue
-		}
-		seen[c.SourceIP] = true
-		if node, err := s.assignNew(c.SourceIP, 0, "auto_assign"); err == nil && node != nil {
-			counts[node.ID]++
-			s.audit.Info(c.SourceIP, "auto_assign", "新员工自动分配 → "+node.Name)
-		}
-	}
-	s.connMu.Lock()
-	s.connCounts = counts
-	s.connMu.Unlock()
+func (s *Service) Ready() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.kernel.Started() && s.state.ruleError == nil
 }
 
-// ConnCounts 当前各节点连接数（只读副本）
-func (s *Service) ConnCounts() map[int64]int {
-	s.connMu.RLock()
-	defer s.connMu.RUnlock()
-	out := make(map[int64]int, len(s.connCounts))
-	for k, v := range s.connCounts {
-		out[k] = v
+func (s *Service) prepareState(tx *db.Store, settings Settings, prev *routingState) (*routingState, error) {
+	nodes, err := tx.ListNodes("")
+	if err != nil {
+		return nil, err
+	}
+	next := &routingState{
+		settings: settings, nodes: nodes, byID: make(map[int64]*db.Node, len(nodes)),
+		byName: make(map[string]*db.Node, len(nodes)), adapters: make(map[int64]C.Proxy, len(nodes)),
+		nodeErrors: make(map[int64]string),
+	}
+	targets := map[string]bool{"DIRECT": true, "REJECT": true, "GLOBAL": true}
+	for _, node := range nodes {
+		next.byID[node.ID], next.byName[node.Name] = node, node
+		targets[node.Name] = true
+		if !node.Enabled || node.Maintain {
+			continue
+		}
+		if prev != nil && sameDefinition(node, prev.byID[node.ID]) {
+			if cached := prev.adapters[node.ID]; cached != nil {
+				next.adapters[node.ID] = cached
+				continue
+			}
+			if detail := prev.nodeErrors[node.ID]; detail != "" {
+				next.nodeErrors[node.ID] = detail
+				continue
+			}
+		}
+		proxy, err := s.kernel.CompileNode(node)
+		if err != nil {
+			if prev != nil {
+				return nil, err
+			}
+			next.nodeErrors[node.ID] = err.Error()
+			continue
+		}
+		next.adapters[node.ID] = proxy
+	}
+	for _, node := range balancer.EligiblePool(next.nodes) {
+		if proxy := next.adapters[node.ID]; proxy != nil {
+			next.online = append(next.online, node)
+			if proxy.SupportUDP() {
+				next.onlineUDP = append(next.onlineUDP, node)
+			}
+		}
+	}
+	adminRule, err := tx.GetRule()
+	if err != nil {
+		return nil, err
+	}
+	if adminRule != nil {
+		next.ruleText = adminRule.Content
+	}
+	if prev != nil && next.ruleText == prev.ruleText && sameNames(next.byName, prev.byName) {
+		next.rules, next.ruleError = prev.rules, prev.ruleError
+		return next, nil
+	}
+	next.rules, next.ruleError = rules.Compile(next.ruleText, targets)
+	if next.ruleError != nil && prev != nil && (prev.ruleError == nil || next.ruleText != prev.ruleText) {
+		return nil, next.ruleError
+	}
+	return next, nil
+}
+
+func sameNames(a, b map[string]*db.Node) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for name := range a {
+		if b[name] == nil {
+			return false
+		}
+	}
+	return true
+}
+
+func sameEndpoint(a, b *db.Node) bool {
+	return a != nil && b != nil && a.Protocol == b.Protocol &&
+		a.Server == b.Server && a.Port == b.Port && a.ParamsJSON == b.ParamsJSON
+}
+
+func sameDefinition(a, b *db.Node) bool {
+	return sameEndpoint(a, b) && a.Name == b.Name
+}
+
+// apply commits the data and its validated route table as one operation.
+// Requests issued before publication keep their already-selected adapter.
+func (s *Service) apply(ctx context.Context, settings *Settings, change func(*db.Store) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.applyLocked(ctx, settings, change)
+}
+
+func (s *Service) applyLocked(ctx context.Context, settings *Settings, change func(*db.Store) error) error {
+	current := s.state
+	nextSettings := current.settings
+	if settings != nil {
+		nextSettings = *settings
+	}
+	var next *routingState
+	var nextEmployees map[netip.Addr]*db.Session
+	err := s.store.Transaction(ctx, func(tx *db.Store) error {
+		if err := change(tx); err != nil {
+			return err
+		}
+		var err error
+		next, err = s.prepareState(tx, nextSettings, current)
+		if err != nil {
+			return err
+		}
+		nextEmployees, err = s.reconcile(tx, next)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	s.state, s.employees = next, nextEmployees
+	s.reserved = assignmentCounts(nextEmployees)
+	return nil
+}
+
+func mapEmployees(records []*db.Session) map[netip.Addr]*db.Session {
+	out := make(map[netip.Addr]*db.Session, len(records))
+	for _, session := range records {
+		if ip := config.RemoteIP(session.ClientIP); ip.IsValid() {
+			if other := out[ip]; other == nil || other.LastSeenAt.Before(session.LastSeenAt) {
+				out[ip] = session
+			}
+		}
 	}
 	return out
 }
 
-// ============ 员工分配 ============
-
-// EnsureEmployee 确保员工有会话（首次访问时分配）；返回分配的节点
-func (s *Service) EnsureEmployee(clientIP string) (*db.Node, error) {
-	sess, err := s.store.GetSession(clientIP)
-	if err != nil {
-		return nil, err
+func signal(target chan struct{}) {
+	select {
+	case target <- struct{}{}:
+	default:
 	}
-	if sess != nil {
-		node, err := s.store.GetNode(sess.NodeID)
-		if err != nil || node == nil {
-			// 节点已不存在：重新分配
-			return s.assignNew(clientIP, 0, "session_node_missing")
-		}
-		if !node.Enabled || node.Maintain || node.Status != db.NodeOnline {
-			return s.assignNew(clientIP, node.ID, "node_unavailable")
-		}
-		_ = s.sessions.Touch(clientIP)
-		return node, nil
-	}
-	return s.assignNew(clientIP, 0, "new_employee")
 }
 
-// SwitchEmployee 员工手动切换：冷却 + 避开当前节点
-func (s *Service) SwitchEmployee(clientIP string) (*db.Node, error) {
-	if !s.balancer.CanSwitch(clientIP, time.Now()) {
-		return nil, fmt.Errorf("切换过于频繁，请稍后再试")
-	}
-	sess, _ := s.store.GetSession(clientIP)
-	var exclude int64
-	if sess != nil {
-		exclude = sess.NodeID
-	}
-	node, err := s.assignNew(clientIP, exclude, "manual_switch")
-	if err != nil {
-		return nil, err
-	}
-	s.balancer.RecordSwitch(clientIP, time.Now())
-	s.audit.Info(clientIP, "employee_switch", "员工手动切换节点 → "+node.Name)
-	return node, nil
-}
+func NodeEnabled(n *db.Node) bool { return n.Enabled && !n.Maintain }
 
-// assignNew 为新/切换员工选节点并落库、热重载
-func (s *Service) assignNew(clientIP string, excludeID int64, reason string) (*db.Node, error) {
-	pool, err := s.candidatePool()
-	if err != nil {
-		return nil, err
+// normalizeNode validates identity fields before an edit is written.
+func normalizeNode(node *db.Node) error {
+	node.Name = strings.TrimSpace(node.Name)
+	node.Server = strings.TrimSpace(node.Server)
+	node.Protocol = strings.ToLower(strings.TrimSpace(node.Protocol))
+	switch node.Protocol {
+	case "shadowsocks":
+		node.Protocol = "ss"
+	case "hy2":
+		node.Protocol = "hysteria2"
+	case "socks":
+		node.Protocol = "socks5"
 	}
-	opts := s.balancer.Options()
-	best := balancer.PickBest(pool, s.ConnCounts(), excludeID, opts)
-	if best == nil {
-		return nil, fmt.Errorf("当前没有可用节点，请联系管理员")
+	if node.Name == "" || len(node.Name) > 256 || strings.ContainsAny(node.Name, ",\r\n") || db.ReservedNodeName(node.Name) {
+		return errors.New("节点名称为空、过长、含分隔符或与内置策略重名")
 	}
-	if err := s.sessions.Assign(clientIP, best.ID, excludeID != 0); err != nil {
-		return nil, err
+	if !config.ValidHost(node.Server) || node.Port < 1 || node.Port > 65535 {
+		return errors.New("节点服务器名或端口无效")
 	}
-	if excludeID != 0 {
-		s.audit.Info(clientIP, "node_switch", reason+" → "+best.Name)
-	}
-	s.ScheduleRebuild()
-	return best, nil
-}
-
-// candidatePool 候选池：启用 & 非维护 & 在线
-func (s *Service) candidatePool() ([]*db.Node, error) {
-	nodes, err := s.store.ListEnabledNodes()
-	if err != nil {
-		return nil, err
-	}
-	return balancer.EligiblePool(nodes), nil
-}
-
-// ============ 故障转移 ============
-
-// migrateFromNode 将某节点上的全部会话迁移到其他在线节点
-func (s *Service) migrateFromNode(nodeID int64, nodeName, reason string) error {
-	sess, err := s.store.ListSessionsByNode(nodeID)
-	if err != nil {
-		return err
-	}
-	if len(sess) == 0 {
-		return nil
-	}
-	moved := 0
-	for _, ss := range sess {
-		pool, err := s.candidatePool()
-		if err != nil {
-			return err
-		}
-		best := balancer.PickBest(pool, s.ConnCounts(), nodeID, s.balancer.Options())
-		if best == nil {
-			break // 无可用节点：保留并告警
-		}
-		if err := s.sessions.Assign(ss.ClientIP, best.ID, true); err != nil {
-			return err
-		}
-		moved++
-		s.audit.Warn(ss.ClientIP, "auto_migrate", fmt.Sprintf("%s：%s → %s", reason, nodeName, best.Name))
-	}
-	if moved > 0 {
-		s.ScheduleRebuild()
+	if !(node.Weight > 0 && node.Weight <= 100) {
+		return errors.New("节点权重必须大于 0 且不超过 100")
 	}
 	return nil
 }

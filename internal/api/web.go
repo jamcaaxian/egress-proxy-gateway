@@ -1,56 +1,49 @@
 package api
 
 import (
+	"bytes"
 	"io/fs"
-	"mime"
 	"net/http"
 	"path"
-	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jamcaaxian/egress-proxy-gateway/web"
 )
 
-// staticFS 前端构建产物（web/dist）
-var staticFS = func() fs.FS {
-	sub, err := fs.Sub(web.Dist, "dist")
-	if err != nil {
-		panic("前端产物缺失，请先构建 web（npm run build）: " + err.Error())
-	}
-	return sub
-}()
+var staticFS, _ = fs.Sub(web.Dist, "dist")
 
-// handleStatic 静态资源入口：SPA 单页（React Router 客户端路由）。
-// API 路径优先由 mux 命中；未命中的 /api/* 返回 404。
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
-	if strings.HasPrefix(r.URL.Path, "/api/") {
+	if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
 		writeErr(w, http.StatusNotFound, "接口不存在")
 		return
 	}
-	p := strings.TrimPrefix(r.URL.Path, "/")
-	if p == "" {
-		p = "index.html"
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeErr(w, http.StatusMethodNotAllowed, "请求方法不支持")
+		return
 	}
-	data, err := fs.ReadFile(staticFS, p)
+	name := strings.TrimPrefix(r.URL.Path, "/")
+	if name == "" || (name == "admin" || strings.HasPrefix(name, "admin/")) && path.Ext(name) == "" {
+		name = "index.html"
+	}
+	if !fs.ValidPath(name) || name == "." {
+		http.NotFound(w, r)
+		return
+	}
+	data, err := fs.ReadFile(staticFS, name)
 	if err != nil {
-		// SPA 回退：客户端路由（如 /admin/dashboard）落到 index.html
-		data, err = fs.ReadFile(staticFS, "index.html")
-		if err != nil {
-			writeErr(w, http.StatusNotFound, "资源不存在")
+		if name == "index.html" {
+			writeErr(w, http.StatusServiceUnavailable, "缺少前端构建产物，请先构建 web")
 			return
 		}
-		p = "index.html"
+		http.NotFound(w, r)
+		return
 	}
-	ct := mime.TypeByExtension(path.Ext(p))
-	if ct == "" {
-		ct = "application/octet-stream"
+	cache := "no-cache"
+	if strings.HasPrefix(name, "assets/") {
+		cache = "public, max-age=31536000, immutable"
 	}
-	// 避免 charset 重复追加
-	if !strings.Contains(ct, "charset=") && (strings.HasPrefix(ct, "text/") || ct == "application/javascript" || ct == "application/json") {
-		ct += "; charset=utf-8"
-	}
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	w.Header().Set("Cache-Control", "no-cache")
-	_, _ = w.Write(data)
+	w.Header().Set("Cache-Control", cache)
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
 }

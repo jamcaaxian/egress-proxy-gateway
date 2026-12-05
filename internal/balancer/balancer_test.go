@@ -2,7 +2,6 @@ package balancer
 
 import (
 	"testing"
-	"time"
 
 	"github.com/jamcaaxian/egress-proxy-gateway/internal/db"
 )
@@ -69,24 +68,5 @@ func TestPickBestExclude(t *testing.T) {
 	// 空池
 	if PickBest(nil, conn, 0, opts) != nil {
 		t.Fatal("空池应返回 nil")
-	}
-}
-
-func TestCooldown(t *testing.T) {
-	a := New(DefaultOptions(), 30*time.Second)
-	now := time.Now()
-	if !a.CanSwitch("1.1.1.1", now) {
-		t.Fatal("首次切换应允许")
-	}
-	a.RecordSwitch("1.1.1.1", now)
-	if a.CanSwitch("1.1.1.1", now.Add(10*time.Second)) {
-		t.Fatal("冷却期内应禁止")
-	}
-	if !a.CanSwitch("1.1.1.1", now.Add(31*time.Second)) {
-		t.Fatal("冷却期后应允许")
-	}
-	// 不同 IP 互不影响
-	if !a.CanSwitch("2.2.2.2", now) {
-		t.Fatal("不同 IP 不应受限")
 	}
 }

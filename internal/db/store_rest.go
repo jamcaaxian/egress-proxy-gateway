@@ -1,8 +1,10 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"time"
 )
 
 // ============ 订阅 ============
@@ -67,8 +69,8 @@ func (s *Store) GetSubscription(id int64) (*Subscription, error) {
 // UpdateSubscription 更新订阅字段
 func (s *Store) UpdateSubscription(sub *Subscription) error {
 	return s.Exec(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE subscriptions SET name=?, url=?, format=?, enabled=?, auto_update_minutes=? WHERE id=?`,
-			sub.Name, sub.URL, sub.Format, boolToInt(sub.Enabled), sub.AutoUpdateMinute, sub.ID)
+		_, err := tx.Exec(`UPDATE subscriptions SET name=?, url=?, format=?, enabled=?, auto_update_minutes=?, last_update_at=? WHERE id=?`,
+			sub.Name, sub.URL, sub.Format, boolToInt(sub.Enabled), sub.AutoUpdateMinute, nullableTime(sub.LastUpdateAt), sub.ID)
 		return err
 	})
 }
@@ -146,6 +148,23 @@ func (s *Store) TouchSession(clientIP string) error {
 	})
 }
 
+// TouchSessions batches activity updates from the data-plane sampler.
+func (s *Store) TouchSessions(touches map[string]time.Time) error {
+	return s.Exec(func(tx *sql.Tx) error {
+		stmt, err := tx.Prepare("UPDATE sessions SET last_seen_at=? WHERE client_ip=? AND julianday(last_seen_at) <= julianday(?)")
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for ip, seen := range touches {
+			if _, err := stmt.Exec(formatTime(seen), ip, formatTime(seen)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // ListSessions 查询全部会话
 func (s *Store) ListSessions() ([]*Session, error) {
 	rows, err := s.db.Query(`SELECT client_ip, node_id, assigned_at, last_seen_at, switch_count FROM sessions`)
@@ -193,7 +212,7 @@ func (s *Store) ListSessionsByNode(nodeID int64) ([]*Session, error) {
 func (s *Store) DeleteStaleSessions(cutoffBefore string) (int64, error) {
 	var n int64
 	err := s.Exec(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`DELETE FROM sessions WHERE last_seen_at < ?`, cutoffBefore)
+		res, err := tx.Exec(`DELETE FROM sessions WHERE julianday(last_seen_at) < julianday(?)`, cutoffBefore)
 		if err != nil {
 			return err
 		}
@@ -305,7 +324,7 @@ func (s *Store) ListAuditLogs(level, actor, keyword string, limit, offset int) (
 		return nil, 0, err
 	}
 	defer rows.Close()
-	var out []*AuditLog
+	out := make([]*AuditLog, 0)
 	for rows.Next() {
 		var l AuditLog
 		var ts string
@@ -322,7 +341,7 @@ func (s *Store) ListAuditLogs(level, actor, keyword string, limit, offset int) (
 func (s *Store) DeleteAuditLogsBefore(cut string) (int64, error) {
 	var n int64
 	err := s.Exec(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`DELETE FROM audit_logs WHERE ts < ?`, cut)
+		res, err := tx.Exec(`DELETE FROM audit_logs WHERE julianday(ts) < julianday(?)`, cut)
 		if err != nil {
 			return err
 		}
@@ -352,7 +371,7 @@ func scanAdmin(row interface{ Scan(...any) error }) (*Admin, error) {
 	var a Admin
 	var enabled int
 	var createdAt, updatedAt string
-	err := row.Scan(&a.ID, &a.Username, &a.PasswordHash, &a.Role, &enabled, &createdAt, &updatedAt)
+	err := row.Scan(&a.ID, &a.Username, &a.PasswordHash, &a.Role, &enabled, &a.AuthVersion, &createdAt, &updatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -364,14 +383,14 @@ func scanAdmin(row interface{ Scan(...any) error }) (*Admin, error) {
 
 // GetAdminByUsername 按用户名查询管理员
 func (s *Store) GetAdminByUsername(username string) (*Admin, error) {
-	row := s.db.QueryRow(`SELECT id, username, password_hash, role, enabled, created_at, updated_at
+	row := s.db.QueryRow(`SELECT id, username, password_hash, role, enabled, auth_version, created_at, updated_at
 		FROM admins WHERE username=?`, username)
 	return scanAdmin(row)
 }
 
 // ListAdmins 查询全部管理员
 func (s *Store) ListAdmins() ([]*Admin, error) {
-	rows, err := s.db.Query(`SELECT id, username, password_hash, role, enabled, created_at, updated_at FROM admins ORDER BY id`)
+	rows, err := s.db.Query(`SELECT id, username, password_hash, role, enabled, auth_version, created_at, updated_at FROM admins ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -388,42 +407,84 @@ func (s *Store) ListAdmins() ([]*Admin, error) {
 }
 
 // UpdateAdminPassword 更新管理员密码哈希
-func (s *Store) UpdateAdminPassword(id int64, passwordHash string) error {
-	return s.Exec(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE admins SET password_hash=?, updated_at=? WHERE id=?`,
-			passwordHash, formatTime(now()), id)
+func (s *Store) GetAdmin(id int64) (*Admin, error) {
+	row := s.db.QueryRow(`SELECT id, username, password_hash, role, enabled, auth_version, created_at, updated_at
+		FROM admins WHERE id=?`, id)
+	return scanAdmin(row)
+}
+
+var ErrLastAdmin = errors.New("至少保留一个已启用的管理员")
+
+// ChangeAdmin applies an account update and invalidates its issued sessions.
+func (s *Store) ChangeAdmin(ctx context.Context, id int64, hash *string, enabled *bool, remove bool) error {
+	return s.Transaction(ctx, func(tx *Store) error {
+		admin, err := tx.GetAdmin(id)
+		if err != nil {
+			return err
+		}
+		if (remove || enabled != nil && !*enabled) && admin.Enabled && admin.Role == "admin" {
+			active, err := tx.CountEnabledAdmins()
+			if err != nil {
+				return err
+			}
+			if active <= 1 {
+				return ErrLastAdmin
+			}
+		}
+		if remove {
+			_, err := tx.tx.ExecContext(ctx, "DELETE FROM admins WHERE id=?", id)
+			return err
+		}
+		if hash != nil {
+			admin.PasswordHash = *hash
+		}
+		if enabled != nil {
+			admin.Enabled = *enabled
+		}
+		_, err = tx.tx.ExecContext(ctx, `UPDATE admins SET password_hash=?, enabled=?, auth_version=auth_version+1, updated_at=? WHERE id=?`,
+			admin.PasswordHash, boolToInt(admin.Enabled), formatTime(now()), id)
 		return err
 	})
 }
 
-// UpdateAdminEnabled 启停管理员
-func (s *Store) UpdateAdminEnabled(id int64, enabled bool) error {
+func (s *Store) RecoverAdmin(username, hash string) error {
 	return s.Exec(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE admins SET enabled=?, updated_at=? WHERE id=?`,
-			boolToInt(enabled), formatTime(now()), id)
+		t := formatTime(now())
+		_, err := tx.Exec(`INSERT INTO admins(username, password_hash, role, enabled, created_at, updated_at)
+			VALUES (?, ?, 'admin', 1, ?, ?)
+			ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash, role='admin',
+			enabled=1, updated_at=excluded.updated_at, auth_version=admins.auth_version+1`, username, hash, t, t)
 		return err
 	})
 }
 
-// UpdateAdminRole 修改管理员角色
-func (s *Store) UpdateAdminRole(id int64, role string) error {
-	return s.Exec(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE admins SET role=?, updated_at=? WHERE id=?`, role, formatTime(now()), id)
-		return err
-	})
-}
-
-// DeleteAdmin 删除管理员
-func (s *Store) DeleteAdmin(id int64) error {
-	return s.Exec(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`DELETE FROM admins WHERE id=?`, id)
-		return err
-	})
-}
-
-// CountEnabledAdmins 统计启用管理员数
 func (s *Store) CountEnabledAdmins() (int64, error) {
 	var n int64
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM admins WHERE enabled=1`).Scan(&n)
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM admins WHERE enabled=1 AND role='admin'`).Scan(&n)
 	return n, err
+}
+
+func nullableTime(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return formatTime(t)
+}
+
+func (s *Store) SubscriptionNodeCounts() (map[int64]int, error) {
+	rows, err := s.db.Query("SELECT subscription_id, COUNT(*) FROM nodes WHERE subscription_id IS NOT NULL GROUP BY subscription_id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int64]int)
+	for rows.Next() {
+		var id int64
+		var count int
+		if err := rows.Scan(&id, &count); err != nil {
+			return nil, err
+		}
+		out[id] = count
+	}
+	return out, rows.Err()
 }

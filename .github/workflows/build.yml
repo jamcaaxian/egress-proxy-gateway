@@ -1,72 +1,110 @@
 name: build
 
 on:
-    push:
-        branches: [main]
-    pull_request:
-        branches: [main]
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
-    test:
-        name: Test & Build (Windows)
-        runs-on: windows-latest
-        steps:
-            - name: Checkout
-              uses: actions/checkout@v4
+  verify:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: 24.22.3
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Test clean Go checkout
+        run: go test ./...
+      - name: Build frontend
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+          npm audit --audit-level high
+      - name: Vet and test concurrent routing
+        if: runner.os == 'Linux'
+        run: |
+          go vet ./...
+          go test -race ./...
+      - name: Scan Go dependencies
+        if: runner.os == 'Linux'
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - name: Build Windows binary
+        if: runner.os == 'Windows'
+        env:
+          CGO_ENABLED: "0"
+        run: go build -trimpath -o gateway.exe ./cmd/gateway
 
-            - name: Setup Go
-              uses: actions/setup-go@v5
-              with:
-                  go-version: "1.26"
+  artifacts:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: 24.22.3
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: |
+          npm --prefix web ci
+          npm --prefix web run build
+      - name: Compile artifacts from clean source
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          git diff --exit-code
+          test -z "$(git status --porcelain)"
+          out="$RUNNER_TEMP/gateway-artifacts"
+          mkdir "$out"
+          GOOS=windows GOARCH=amd64 go build -buildvcs=true -trimpath -ldflags="-s -w" -o "$out/gateway.exe" ./cmd/gateway
+          GOOS=linux GOARCH=amd64 go build -buildvcs=true -trimpath -ldflags="-s -w" -o "$out/gateway-linux-amd64" ./cmd/gateway
+          GOOS=darwin GOARCH=arm64 go build -buildvcs=true -trimpath -ldflags="-s -w" -o "$out/gateway-darwin-arm64" ./cmd/gateway
+          revision=$(git rev-parse HEAD)
+          for binary in "$out"/gateway*; do
+            build=$(go version -m "$binary")
+            grep -F "vcs.revision=$revision" <<< "$build"
+            grep -F "vcs.modified=false" <<< "$build"
+          done
+          cd "$out"
+          sha256sum gateway.exe gateway-linux-amd64 gateway-darwin-arm64 > SHA256SUMS.txt
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: gateway
+          path: ${{ runner.temp }}/gateway-artifacts
+          if-no-files-found: error
 
-            - name: Setup Node
-              uses: actions/setup-node@v4
-              with:
-                  node-version: 20
-
-            - name: Build frontend
-              working-directory: web
-              run: |
-                  npm install
-                  npm run build
-
-            - name: Run Go tests
-              run: go test ./...
-
-            - name: Build gateway.exe
-              env:
-                  CGO_ENABLED: "0"
-              run: go build -trimpath -ldflags "-s -w" -o gateway.exe ./cmd/gateway
-
-    cross-compile:
-        name: Cross-compile (Linux / macOS)
-        runs-on: ubuntu-latest
-        steps:
-            - name: Checkout
-              uses: actions/checkout@v4
-
-            - name: Setup Go
-              uses: actions/setup-go@v5
-              with:
-                  go-version: "1.26"
-
-            - name: Setup Node
-              uses: actions/setup-node@v4
-              with:
-                  node-version: 20
-
-            - name: Build frontend
-              working-directory: web
-              run: |
-                  npm install
-                  npm run build
-
-            - name: Cross-compile linux/amd64
-              env:
-                  CGO_ENABLED: "0"
-              run: GOOS=linux GOARCH=amd64 go build -trimpath -o gateway-linux-amd64 ./cmd/gateway
-
-            - name: Cross-compile darwin/arm64
-              env:
-                  CGO_ENABLED: "0"
-              run: GOOS=darwin GOARCH=arm64 go build -trimpath -o gateway-darwin-arm64 ./cmd/gateway
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: artifacts
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          name: gateway
+          path: artifacts
+      - run: gh release create "$RELEASE_TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}

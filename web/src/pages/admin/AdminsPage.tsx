@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Plus, Trash2, Power } from "lucide-react";
+import { Plus, Trash2, Power, KeyRound } from "lucide-react";
 import { api, errMsg } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -25,6 +25,7 @@ interface AdminRow {
     username: string;
     role: string;
     enabled: boolean;
+    self: boolean;
 }
 
 export default function AdminsPage() {
@@ -33,6 +34,9 @@ export default function AdminsPage() {
     const [username, setUsername] = useState("");
     const [password, setPassword] = useState("");
     const [delId, setDelId] = useState<number | null>(null);
+    const [reset, setReset] = useState<AdminRow | null>(null);
+    const [newPassword, setNewPassword] = useState("");
+    const [busy, setBusy] = useState(false);
     const { toast } = useToast();
 
     const load = useCallback(async () => {
@@ -47,7 +51,14 @@ export default function AdminsPage() {
         void load();
     }, [load]);
 
+    const passwordOK = (value: string) => {
+        const length = new TextEncoder().encode(value).length;
+        return length >= 12 && length <= 72 && value.trim().length > 0;
+    };
+
     const create = async () => {
+        if (busy || !passwordOK(password)) return;
+        setBusy(true);
         try {
             await api.post("/api/admin/admins", { username, password });
             toast({ title: "管理员已创建" });
@@ -55,8 +66,26 @@ export default function AdminsPage() {
             setUsername("");
             setPassword("");
             void load();
-        } catch (e) {
-            toast({ variant: "destructive", title: "创建失败", description: errMsg(e) });
+        } catch (reason) {
+            toast({ variant: "destructive", title: "创建失败", description: errMsg(reason) });
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const resetPassword = async () => {
+        if (!reset || busy || !passwordOK(newPassword)) return;
+        setBusy(true);
+        try {
+            await api.put(`/api/admin/admins/${reset.id}`, { password: newPassword });
+            toast({ title: "密码已更新，原有会话已结束" });
+            setReset(null);
+            setNewPassword("");
+            void load();
+        } catch (reason) {
+            toast({ variant: "destructive", title: "密码更新失败", description: errMsg(reason) });
+        } finally {
+            setBusy(false);
         }
     };
 
@@ -114,13 +143,21 @@ export default function AdminsPage() {
                                         </Badge>
                                     </TableCell>
                                     <TableCell className="text-right">
-                                        <Button size="sm" variant="ghost" onClick={() => void toggle(a)}>
+                                        <Button size="sm" variant="ghost" aria-label="重置密码" onClick={() => {
+                                            setNewPassword("");
+                                            setReset(a);
+                                        }}>
+                                            <KeyRound className="h-3.5 w-3.5" />
+                                        </Button>
+                                        <Button size="sm" variant="ghost" aria-label={a.enabled ? "停用管理员" : "启用管理员"} onClick={() => void toggle(a)}>
                                             <Power className="h-3.5 w-3.5" />
                                         </Button>
                                         <Button
                                             size="sm"
                                             variant="ghost"
                                             className="text-red-500"
+                                            disabled={a.self}
+                                            aria-label="删除管理员"
                                             onClick={() => setDelId(a.id)}
                                         >
                                             <Trash2 className="h-3.5 w-3.5" />
@@ -144,19 +181,31 @@ export default function AdminsPage() {
                             <Input value={username} onChange={e => setUsername(e.target.value)} />
                         </div>
                         <div className="space-y-1">
-                            <Label>密码（至少 6 位）</Label>
-                            <Input type="password" value={password} onChange={e => setPassword(e.target.value)} />
+                            <Label>密码（12 到 72 字节）</Label>
+                            <Input type="password" autoComplete="new-password" value={password} onChange={e => setPassword(e.target.value)} />
                         </div>
                     </div>
                     <DialogFooter>
                         <Button variant="outline" onClick={() => setDialog(false)}>
                             取消
                         </Button>
-                        <Button onClick={create}>创建</Button>
+                        <Button onClick={create} disabled={busy || !username.trim() || !passwordOK(password)}>创建</Button>
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
 
+            <Dialog open={reset !== null} onOpenChange={open => { if (!open && !busy) { setReset(null); setNewPassword(""); } }}>
+                <DialogContent>
+                    <DialogHeader><DialogTitle>重置 {reset?.username} 的密码</DialogTitle></DialogHeader>
+                    <label className="block text-sm">新密码（12 到 72 字节）
+                        <Input type="password" autoComplete="new-password" value={newPassword} onChange={e => setNewPassword(e.target.value)} />
+                    </label>
+                    <DialogFooter>
+                        <Button variant="outline" disabled={busy} onClick={() => { setReset(null); setNewPassword(""); }}>取消</Button>
+                        <Button disabled={busy || !passwordOK(newPassword)} onClick={resetPassword}>更新密码</Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
             <AlertDialog open={delId !== null} onOpenChange={o => !o && setDelId(null)}>
                 <AlertDialogContent>
                     <AlertDialogHeader>

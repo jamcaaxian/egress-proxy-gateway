@@ -1,64 +1,66 @@
-# 内网代理聚合网关 配置文件样例
-# 复制为 config.yaml 后按需修改；所有字段均有默认值（见 internal/config）
-
+# 配置相对路径从本文件所在目录解析。首次启动前运行 -reset-admin。
 server:
-  # Web 服务监听地址（员工端 + 管理端）
-  listen: "0.0.0.0"
-  web_port: 80
-  # 可选 HTTPS（自签证书或自行放置证书）
+  listen: "127.0.0.1"
+  web_port: 18080
   https_enabled: false
   cert_file: "data/cert.pem"
   key_file: "data/key.pem"
+  cert_names: []
+  admin_cidrs: ["127.0.0.0/8", "::1/128"]
+  # 仅列出会覆盖转发头的即时反向代理。
+  trusted_proxy_cidrs: []
 
 proxy:
-  # 代理内核监听端口（员工系统代理指向 网关IP:此端口）
+  listen: "127.0.0.1"
   port: 7890
-  # 外部控制器（仅本机访问，供内核内部使用）
-  controller_addr: "127.0.0.1:9090"
-  controller_secret: "change-me"
+  # 监听非回环地址时填写员工来源网段。监听通配地址时同时填写 public_address。
+  client_cidrs: []
+  public_address: ""
+  # 仅填写需要由网关访问的内部目的网段。回环、链路本地和本机地址始终受保护。
+  direct_cidrs: []
+  allow_udp: false
+  # 可选 HTTP 和 SOCKS5 代理凭据。密码可使用 EGRESS_GATEWAY_PROXY_PASSWORD 注入。
+  username: ""
+  password: ""
 
 data_dir: "data"
 
 admin:
-  # 首次启动若 admins 表为空，则创建此初始管理员
   initial_username: "admin"
-  initial_password: "admin123"
+  # 使用 -reset-admin 的本机密码提示，或通过 EGRESS_GATEWAY_ADMIN_PASSWORD 注入。
+  initial_password: ""
+
+outbound:
+  allow_http: false
+  # 可选的订阅、节点和探测私网地址范围。无需私网上游时保持为空。
+  private_cidrs: []
+  # 非空时仅允许列表中的订阅主机以及同样获准的重定向。
+  subscription_hosts: []
 
 balancer:
-  # 评分权重 alpha*weight - beta*lat_norm - gamma*conn_norm
   alpha: 0.40
   beta: 0.35
   gamma: 0.25
-  # 员工手动切换限流（秒）
   switch_cooldown_seconds: 30
 
 health:
-  # 健康检查/出口探测周期（秒）
-  interval_seconds: 10
-  # 探测超时（秒）
-  timeout_seconds: 5
-  # 连续失败剔除阈值
+  interval_seconds: 8
+  timeout_seconds: 4
   fail_threshold: 3
-  # 健康检查目标（与内核 url-test 对齐，判定节点在线状态）
-  health_url: "http://www.gstatic.com/generate_204"
-  # 出口 IP 探测目标（多目标轮换）
+  health_url: "https://www.gstatic.com/generate_204"
   probe_targets:
     - "https://api.ipify.org?format=json"
-    - "https://ifconfig.me/ip"
-    - "https://ipinfo.io/ip"
-  # 员工端连通性测试目标
   test_targets:
     - "https://www.google.com"
     - "https://github.com"
     - "https://www.youtube.com"
 
 subscription:
-  # 订阅自动更新间隔（分钟）
   auto_update_minutes: 360
 
 session:
-  # 会话过期回收（小时）
   expire_hours: 24
+  admin_expire_hours: 8
 
 log:
   level: "info"

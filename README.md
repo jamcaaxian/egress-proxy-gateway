@@ -5,7 +5,7 @@
 >
 > **One proxy endpoint for your entire team, backed by a managed, auto-failover upstream node pool.**
 
-[![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.27.4+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows&logoColor=white)](docs/DEPLOYMENT.md)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
@@ -14,29 +14,12 @@
 
 ## 目录
 
-- [内网代理聚合网关 (Egress Proxy Gateway)](#内网代理聚合网关-egress-proxy-gateway)
-    - [目录](#目录)
-    - [背景与定位](#背景与定位)
-    - [核心特性](#核心特性)
-        - [👤 员工端（`http://网关IP/`，无需登录）](#-员工端http网关ip无需登录)
-        - [🛠️ 管理端（`http://网关IP/admin`，需登录）](#️-管理端http网关ipadmin需登录)
-        - [⚙️ 引擎能力](#️-引擎能力)
-    - [架构](#架构)
-    - [快速开始（部署）](#快速开始部署)
-        - [环境要求](#环境要求)
-        - [三步上线](#三步上线)
-    - [从源码构建](#从源码构建)
-        - [环境要求](#环境要求-1)
-        - [Windows（一键构建）](#windows一键构建)
-        - [手动构建](#手动构建)
-        - [运行与测试](#运行与测试)
-    - [配置说明](#配置说明)
-    - [文档](#文档)
-    - [技术栈](#技术栈)
-    - [目录结构](#目录结构)
-    - [参与贡献](#参与贡献)
-    - [许可证](#许可证)
-    - [致谢](#致谢)
+- [核心特性](#核心特性)
+- [架构](#架构)
+- [快速开始](#快速开始部署)
+- [从源码构建](#从源码构建)
+- [配置说明](#配置说明)
+- [文档](#文档)
 
 ---
 
@@ -53,7 +36,7 @@
 
 1. **统一入口**：员工仅需将系统代理指向 `网关IP:7890`，无需安装任何客户端；
 2. **智能分配**：按「连接数 / 延迟 / 权重」综合评分为每名员工分配最优节点，**允许多人共享同一节点**；
-3. **自动故障转移**：实时健康检查，失效节点自动剔除，其上员工自动迁移、连接不断；
+3. **自动故障转移**可用上游变化后重新分配员工。已建立的连接保留原路径，上游失效时由应用重连。
 4. **全功能管理后台**：订阅 / 节点 / 实时连接 / 规则 / 设置 / 日志 / 账号，浏览器即可完成全部运维。
 
 > 详细产品需求见 [`docs/PRD.md`](docs/PRD.md)，端到端验收结果见 [`docs/acceptance-report.md`](docs/acceptance-report.md)。
@@ -62,17 +45,17 @@
 
 ## 核心特性
 
-### 👤 员工端（`http://网关IP/`，无需登录）
+### 员工端
 
-- **代理状态智能检测**：页面自动探测并判断「已连通 / 未连接 / 无法判定」三态；
+- **代理出口比对**显示浏览器出口与已知节点是否一致，并提供独立的节点连通性测试。
 - **一键配置**：Windows / macOS / Linux 图文教程 + `.reg` / `.bat` / `.command` / `.sh` 一键脚本下载；
 - **节点列表**：实时展示节点在线状态、延迟，高亮当前分配节点；
-- **手动切换**：一键换到更优节点（30 秒冷却防刷）；
+- **手动切换**为新连接重新选择健康节点。默认冷却时间为 30 秒，可在系统设置调整。
 - **连通性测试**：经当前节点测试 Google / GitHub / YouTube 等目标可达性。
 
-### 🛠️ 管理端（`http://网关IP/admin`，需登录）
+### 管理端
 
-- **仪表盘**：员工数 / 节点数 / 今日流量 / 活跃连接 / 负载分布；
+- **仪表盘**：员工数、节点状态、进程累计流量、实时速率和实际连接分布；
 - **订阅管理**：多订阅源（base64 v2ray URI / Clash YAML / 纯 URI 列表），自动更新 + 手动刷新；
 - **节点管理**：7 种协议手动添加（vless / vmess / ss / trojan / hysteria2 / socks5 / http）、维护模式、删除迁移；
 - **连接监控**：实时流量（上行/下行速率）按源 IP / 节点筛选，3 秒自动刷新；
@@ -86,9 +69,9 @@
 - **内嵌 mihomo（Clash Meta）内核**：原生支持 VMess / VLESS / Trojan / SS / Hysteria2 等真实协议；
 - **智能评分负载均衡**：$\text{score} = \alpha \cdot w_i - \beta \cdot \frac{lat_i}{lat_{max}} - \gamma \cdot \frac{conn_i}{conn_{avg}}$；
 - **粘性会话**：员工保持同一节点，不做周期性再平衡，避免体验抖动；
-- **规则链**：`内网直连白名单 → 管理员规则 → 员工 SRC-IP 规则 → 兜底`，自上而下首条命中生效；
-- **进程内热重载**：`executor.ApplyConfig(force=false)`，修改配置不重启、不中断存量 TCP 连接；
-- **SQLite 持久化**：WAL + busy_timeout + 单写者队列，重启后会话 / 节点 / 规则自动恢复。
+- **规则链**先校验目的地址，再按显式内网直连、管理员规则、员工分配和兜底策略处理。
+- **进程内更新路由**：配置提交后新连接使用新路由，旧连接保留原有的转发路径；
+- **SQLite 持久化**采用 WAL、忙等待超时和串行写事务，重启后恢复会话、节点与规则。
 
 ---
 
@@ -101,7 +84,7 @@ graph TB
   end
 
   subgraph 网关服务器 Windows
-    Web[Web 服务 :80/:443<br/>React SPA（/ 与 /admin）]
+    Web[Web 服务（默认 :18080）<br/>React SPA（/ 与 /admin）]
     API[控制面 REST API]
     Core[代理内核 mihomo :7890<br/>HTTP/HTTPS 代理（内嵌 Go 库）]
     Sched[调度器<br/>健康检查 + 出口 IP 探测]
@@ -129,7 +112,7 @@ graph TB
 
 **数据流**：
 
-1. 员工浏览器访问 `http://网关IP/`（直连 Web，不受代理影响）加载员工端页面；
+1. 员工浏览器访问 `https://网关地址/`（直连 Web，不受代理影响）加载员工端页面；
 2. 员工系统代理指向 `网关IP:7890`，外网流量经 mihomo 内核 → 规则链 → 其分配节点 → 外网；
 3. 控制面定时经每个节点探测「延迟 + 出口 IP + 可用性」，驱动状态展示与故障转移；
 4. 管理员规则 / 节点维护 / 切换等操作 → API → 控制面重新生成 mihomo 配置 → 热重载。
@@ -138,112 +121,26 @@ graph TB
 
 ## 快速开始（部署）
 
-> 完整部署手册见 [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)，运维 FAQ 见 [`docs/OPS-FAQ.md`](docs/OPS-FAQ.md)。
+核对发布资产中的 SHA-256 摘要后，将 `config.yaml.example` 复制为 `config.yaml`。用 `gateway -config config.yaml -reset-admin` 在本机设置管理员密码。运行 `gateway -config config.yaml` 后访问回环地址 `http://127.0.0.1:18080`。Windows 使用 `gateway.exe`。
 
-### 环境要求
-
-| 项目     | 要求                                    |
-| -------- | --------------------------------------- |
-| 服务器   | Windows Server 2019/2022 或 Win10/11    |
-| 运行时   | **无需**安装 Go / Node / 任何运行时     |
-| 网关外网 | 可直连外网（拉订阅 / 健康检查 / 探测）  |
-| 端口     | 80（Web）、7890（代理）、9090（仅本机） |
-
-### 三步上线
-
-**1. 准备目录**
-
-将 `gateway.exe` 与 `config.yaml`（由 `config.yaml.example` 复制）放在同一目录，例如 `C:\gateway\`。
-
-**2. 修改必要配置**
-
-```yaml
-proxy:
-    controller_secret: "换成强随机字符串" # 内核控制器密钥，仅本机使用
-
-admin:
-    initial_password: "换成强密码" # 仅首次启动创建初始管理员时生效
-```
-
-**3. 安装为 Windows 服务（推荐）**
-
-右键 `install.bat` → **以管理员身份运行** → 选择 `1`：
-
-- 自动放行防火墙 80 / 7890；
-- 注册服务 `GatewayProxyService`（开机自启 + 崩溃自动重启）；
-- 立即启动。
-
-验证：`sc query GatewayProxyService` 状态应为 `RUNNING`。
-
-> 员工浏览器打开 `http://网关IP/` 即可看到配置教程；管理后台 `http://网关IP/admin`，初始账号 `admin`。
-
----
+开放给员工网段前配置 `proxy.client_cidrs` 和管理网段 `server.admin_cidrs`。Web 监听非回环地址时启用 HTTPS。详细步骤、Windows 服务安装和旧版本迁移见 [部署文档](docs/DEPLOYMENT.md)。
 
 ## 从源码构建
 
-### 环境要求
-
-- **Go** ≥ 1.22（`go version`）
-- **Node.js** ≥ 18 + npm（`node -v && npm -v`）
-- Windows 构建需 `CGO_ENABLED=0`（SQLite 为纯 Go，无需 CGO）
-
-### Windows（一键构建）
-
-```powershell
-powershell -ExecutionPolicy Bypass -File build.ps1
-# 产物：gateway.exe（自动完成 前端构建 → Go embed → 单文件）
-```
-
-### 手动构建
+需要 Go 1.27.4、Node.js 22.12 或更新版本及 npm。CI 固定 Node.js 24.22.3，前端使用锁文件安装。Windows 可运行 `build.ps1`，其他系统可执行以下命令。
 
 ```bash
-# 1. 构建前端（产物由 Go embed 内嵌）
-cd web
-npm install
-npm run build
-
-# 2. 构建后端单文件
-cd ..
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o gateway.exe ./cmd/gateway
+npm --prefix web ci
+npm --prefix web run build
+CGO_ENABLED=0 go build -trimpath -o gateway ./cmd/gateway
+go test -race ./...
 ```
 
-### 运行与测试
-
-```bash
-# 前台运行（开发/调试）
-./gateway.exe -config config.yaml
-
-# 生成自签 HTTPS 证书
-./gateway.exe -gencert
-
-# 运行单元测试 / 集成测试
-go test ./...
-
-# 压测（250 并发快速验证）
-powershell -File scripts/stress-test.ps1 -DurationMinutes 1
-```
-
-> 前端开发模式：`cd web && npm run dev`（Vite 热更新），后端 `go run ./cmd/gateway`。
-
----
+开发时在 Web 目录运行 `npm run dev`。Vite 默认转发到 `127.0.0.1:18080`，可通过 `EGRESS_GATEWAY_DEV_API` 修改。干净检出即可运行 Go 测试，生产二进制在前端编译后嵌入管理页面。
 
 ## 配置说明
 
-所有配置集中在 `config.yaml`（默认值见 [`config.yaml.example`](config.yaml.example)，完整参考见 [`docs/CONFIG-REFERENCE.md`](docs/CONFIG-REFERENCE.md)）。
-
-| 字段段         | 说明                                   | 生效方式   |
-| -------------- | -------------------------------------- | ---------- |
-| `server`       | Web 监听地址 / 端口 / HTTPS            | 重启服务   |
-| `proxy`        | 代理端口 / 内核控制器地址与密钥        | 重启服务   |
-| `data_dir`     | 数据目录（SQLite / 日志 / 证书）       | 重启服务   |
-| `admin`        | 初始管理员账号密码（仅空表时创建一次） | 重启服务   |
-| `balancer`     | 评分权重 α/β/γ、切换冷却               | 后台热重载 |
-| `health`       | 健康检查周期 / 超时 / 阈值 / 探测目标  | 后台热重载 |
-| `subscription` | 订阅自动更新间隔                       | 重启服务   |
-| `session`      | 会话过期回收                           | 重启服务   |
-| `log`          | 日志级别 / 保留天数                    | 重启服务   |
-
----
+[完整配置样例](config.yaml.example) 和 [配置参考](docs/CONFIG-REFERENCE.md) 描述监听范围、路径、管理员恢复、订阅出站策略以及故障转移。访问 `/readyz` 检查代理与规则是否就绪。
 
 ## 文档
 
@@ -264,7 +161,7 @@ powershell -File scripts/stress-test.ps1 -DurationMinutes 1
 
 | 层   | 技术                                                                                                                                              |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 后端 | Go 1.26+、[mihomo（Clash Meta）](https://github.com/MetaCubeX/mihomo)（内嵌内核）、modernc.org/sqlite（无 CGO）、golang.org/x/sys（Windows 服务） |
+| 后端 | Go 1.27.4+、[mihomo（Clash Meta）](https://github.com/MetaCubeX/mihomo)（内嵌内核）、modernc.org/sqlite（无 CGO）、golang.org/x/sys（Windows 服务） |
 | 前端 | Vite + React 18 + TypeScript + shadcn/ui + Tailwind CSS + lucide-react + React Router                                                             |
 | 存储 | SQLite（WAL 模式，单文件零依赖）                                                                                                                  |
 | 认证 | bcrypt + session cookie（多管理员）                                                                                                               |
@@ -289,7 +186,6 @@ egress-proxy-gateway/
 │   ├── rules/             # 规则链生成
 │   ├── scheduler/         # 健康检查 / 订阅更新 / 清理任务
 │   ├── scripts/           # 一键配置脚本生成
-│   ├── session/           # 会话（源IP→节点）管理
 │   └── svc/               # Windows 服务
 ├── web/                   # React + Vite 前端（构建产物 Go embed）
 ├── scripts/               # 运维脚本（节点检查 / 压测）

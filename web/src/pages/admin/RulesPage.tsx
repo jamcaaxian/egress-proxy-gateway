@@ -6,15 +6,15 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/components/ui/use-toast";
 
 const RULE_CHAIN_HELP = `规则匹配顺序（自上而下，首条命中生效）：
-① 系统直连白名单（内网/本地，自动生成，无需编辑）
+① 目的地址限制与明确配置的内网直连网段
 ② 管理员规则（下方编辑区，优先级高于员工分配）
 ③ 员工分配规则（按源 IP 自动生成，每员工一条）
-④ 兜底 MATCH,GLOBAL（自动选最优在线节点）
+④ 兜底策略（从可用节点选取，或按设置拒绝/直连）
 
 写法示例（Clash 风格，每行一条）：
   DOMAIN-SUFFIX,google.com,DIRECT
   DOMAIN-KEYWORD,github,DIRECT
-  IP-CIDR,10.0.0.0/8,DIRECT`;
+  DOMAIN-SUFFIX,blocked.example,REJECT`;
 
 export default function RulesPage() {
     const [content, setContent] = useState("");
@@ -37,7 +37,10 @@ export default function RulesPage() {
         setSaving(true);
         try {
             await api.put("/api/admin/rules", { content });
-            toast({ title: "规则已保存", description: "已校验并热重载，存量连接不受影响" });
+            toast({ title: "规则已发布，新连接使用更新后的规则" });
+            const { data } = await api.get("/api/admin/rules");
+            setSavedBy(data.updatedBy);
+            setSavedAt(data.updatedAt);
         } catch (e) {
             toast({ variant: "destructive", title: "保存失败（校验未通过）", description: errMsg(e) });
         } finally {
